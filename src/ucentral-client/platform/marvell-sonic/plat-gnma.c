@@ -2339,6 +2339,14 @@ int plat_vlan_memberlist_set(struct gnma_change *c,
 			"Configuring vlan <%u>: member <%s>, fp_id <%zu>, tagged <%d>\n",
 			vlan->id, gnma_port.name, i, tagged);
 
+		if (BITMAP_TEST_BIT(vlan_mbr->vlan[vlan->id].port_member, i)) {
+			ret = gnma_vlan_member_remove(c, vlan->id, &gnma_port);
+			if (ret) {
+				UC_LOG_DBG("gnma_vlan_member_remove fail on mode change");
+				return -1;
+			}
+		}
+
 		ret = gnma_vlan_member_ip_remove(&gnma_port);
 		if (ret) {
 			UC_LOG_DBG("gnma_vlan_member_ip_remove fail");
