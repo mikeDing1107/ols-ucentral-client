@@ -425,7 +425,7 @@ int gnmi_setrq_execute(gnmi_session *gs, const gnmi_setrq *rq,
 			 status.error_message().c_str());
 	}
 
-	return 0;
+	return status.ok() ? 0 : -1;
 }
 
 int gnmi_gnoi_techsupport_start(struct gnmi_session *gs, char *res_path)

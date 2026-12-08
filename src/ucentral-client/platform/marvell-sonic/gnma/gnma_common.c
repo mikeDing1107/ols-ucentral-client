@@ -5,6 +5,7 @@
 #include <gnma_common.h>
 #include <netlink_common.h>
 #include <gnmi/gnmi_c_connector.h>
+#include <ucentral-log.h>
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -122,7 +123,6 @@ static int gnmi_json_object_set(void *s, const char *path, cJSON *val,
 	return ret;
 }
 
-#if 0
 static int gnmi_setrq_add_object_update(struct gnmi_setrq *rq, char *path,
 					cJSON *val)
 {
@@ -138,7 +138,6 @@ static int gnmi_setrq_add_object_update(struct gnmi_setrq *rq, char *path,
 
 	return ret;
 }
-#endif
 
 int gnma_port_admin_state_set(struct gnma_port_key *port_key, bool up)
 {
@@ -2106,8 +2105,6 @@ int gnma_vlan_create(struct gnma_change *c, uint16_t vid) /* TODO: ret oid */
 	cJSON *root;
 	cJSON *val, *arr;
 	char *path;
-	(void)c;
-
 
 	ret = asprintf(&path, "/sonic-vlan:sonic-vlan/VLAN/VLAN_LIST");
 	if (ret == -1) {
@@ -2150,8 +2147,7 @@ int gnma_vlan_create(struct gnma_change *c, uint16_t vid) /* TODO: ret oid */
 		goto err_val_set;
 	}
 
-	//ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
-	ret = gnmi_json_object_set(main_switch, path, root, DEFAULT_TIMEOUT_US);
+	ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
 	if (ret) {
 		ret = GNMA_ERR_COMMON;
 		goto err_req_fail;
@@ -2175,8 +2171,6 @@ int gnma_vlan_member_remove(struct gnma_change *c, uint16_t vid,
 	int ret;
 	char *path;
 
-	(void)c;
-
 	sprintf(&vlan_name[0], "Vlan%u", vid);
 	ret = asprintf(&path, "/sonic-vlan:sonic-vlan/VLAN_MEMBER/VLAN_MEMBER_LIST[name=%s][port=%s]",
 			&vlan_name[0], port_key->name);
@@ -2185,8 +2179,7 @@ int gnma_vlan_member_remove(struct gnma_change *c, uint16_t vid,
 		goto err_path_alloc;
 	}
 
-	//ret = gnmi_setrq_add_delete((struct gnmi_setrq *)c, path);
-	ret = gnmi_jsoni_del(main_switch, path, DEFAULT_TIMEOUT_US);
+	ret = gnmi_setrq_add_delete((struct gnmi_setrq *)c, path);
 	if (ret) {
 		ret = GNMA_ERR_COMMON;
 		goto err_req_fail;
@@ -2274,8 +2267,6 @@ int gnma_vlan_member_create(struct gnma_change *c, uint16_t vid,
 	cJSON *val, *arr;
 	char *path;
 
-
-	(void)c;
 	ret = asprintf(&path, "/sonic-vlan:sonic-vlan/VLAN_MEMBER/VLAN_MEMBER_LIST");
 	if (ret == -1) {
 		ret = GNMA_ERR_COMMON;
@@ -2323,8 +2314,7 @@ int gnma_vlan_member_create(struct gnma_change *c, uint16_t vid,
 		goto err_val_set;
 	}
 
-	//ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
-	ret = gnmi_json_object_set(main_switch, path, root, DEFAULT_TIMEOUT_US);
+	ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
 	if (ret) {
 		ret = GNMA_ERR_COMMON;
 		goto err_req_fail;
@@ -5871,7 +5861,14 @@ void gnma_change_destory(struct gnma_change *c)
 
 int gnma_change_exec(struct gnma_change *c)
 {
-	return gnmi_setrq_execute(main_switch, (struct gnmi_setrq *)c, 0);
+	struct gnmi_status sts;
+	int ret;
+
+	ret = gnmi_setrq_execute(main_switch, (struct gnmi_setrq *)c, &sts);
+	if (ret)
+		UC_LOG_ERR("gnmi set request failed: %s", sts.msg);
+
+	return ret;
 }
 
 int gnma_techsupport_start(char *res_path)
