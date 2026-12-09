@@ -38,6 +38,33 @@ function upgrade()
 
 }
 
+function upgrade_img()
+{
+  local file="$1"
+
+  # Reset previous result marker (stale SUCCESS/FAIL from an earlier attempt)
+  rm -f /var/lib/ucentral/img_upgrade_result
+
+  if [ ! -f "$file" ]; then
+    echo "FAIL:image file not found: $file" > /var/lib/ucentral/img_upgrade_result
+    echo "Full image file '$file' not found"
+    return
+  fi
+
+  echo "Trying to install full image '$file'..."
+  # Give ucentral app time to flush upgrade state to GW (see upgrade())
+  sleep 5
+
+  if sudo sonic-installer install -y "$file"; then
+    rm -f "$file"
+    echo "SUCCESS" > /var/lib/ucentral/img_upgrade_result
+    echo "Full image installed successfully"
+  else
+    echo "FAIL:sonic-installer install failed" > /var/lib/ucentral/img_upgrade_result
+    echo "Full image install FAILED"
+  fi
+}
+
 function handle_pipe_cmd()
 {
   case $1 in
@@ -48,6 +75,10 @@ function handle_pipe_cmd()
     upgrade)
       echo "'upgrade' '$2' (argument) cmd received...now starting upgrade procedure"
       upgrade $2
+    ;;
+    upgrade-img)
+      echo "'upgrade-img' '$2' (argument) cmd received...now starting full image upgrade"
+      upgrade_img $2
     ;;
     *)
       echo "unknown cmd received '$1'"

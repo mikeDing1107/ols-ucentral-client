@@ -2837,7 +2837,9 @@ int upgrade_status_send(struct plat_upgrade_info *upgrade)
 		last_operation = upgrade->operation;
 		break;
 	case UCENTRAL_UPGRADE_STATE_FAIL:
-		event_firmware_upgrade_send("fail", -1 /* unused */, NULL);
+		event_firmware_upgrade_send("fail", -1 /* unused */,
+					    upgrade->error[0] ? upgrade->error
+							       : NULL);
 		last_operation = upgrade->operation;
 		return 1;
 	case UCENTRAL_UPGRADE_STATE_SUCCESS:

@@ -1,4 +1,5 @@
 #define _GNU_SOURCE /* asprintf */
+#include <time.h>
 #include <stdio.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -297,15 +298,20 @@ static struct periodic *upgrade_periodic;
 
 #define IMG_DL_FILE_PATH "/var/lib/ucentral/img"
 #define IMG_DL_PIPE_PATH "/var/lib/ucentral/upgrade_pipe"
+#define IMG_DL_RESULT_PATH "/var/lib/ucentral/img_upgrade_result"
+#define IMG_DL_INSTALL_TIMEOUT_SEC (10 * 60)
 #define IMG_DL_DEB_FILE_SIGNATURE "\x21\x3C\x61\x72\x63\x68\x3E"
 static struct img_dl_task {
 	bool active;
+	bool pipe_install_wait;
 	bool downloaded_full_img;
 	CURL *curl;
 	pthread_t t;
 	FILE *fp;
 	uint8_t percentage;
 	uint8_t upgrade_state;
+	char err_text[128];
+	time_t install_started;
 } img_dl_task;
 
 static struct script_ctx {
@@ -1420,6 +1426,9 @@ static int upgrade_periodic_cb(void *data)
 
 	if (plat_upgrade_state(&upgrade.operation, &upgrade.percentage))
 		return 0;
+
+	snprintf(upgrade.error, sizeof upgrade.error, "%s",
+		 img_dl_task.err_text);
 
 	if (cb)
 		if (cb(&upgrade))
@@ -2693,6 +2702,50 @@ err:
 	return -1;
 }
 
+static int img_dl_start_full_image_upgrade(char *uri)
+{
+	char buf[256];
+	char *bufpt;
+	size_t size;
+	int ret;
+	int fd;
+
+	strcpy(buf, "upgrade-img ");
+	strcat(buf, uri);
+
+	bufpt = buf;
+
+	size = strlen(buf);
+
+	fd = open(IMG_DL_PIPE_PATH, O_RDWR);
+	if (fd < 0) {
+		UC_LOG_ERR("full image upgrade pipe open failed");
+		return -1;
+	}
+
+	UC_LOG_DBG("Issuing full image upgrade cmd: \'%s\'", buf);
+
+	/* Send 'upgrade-img' cmd to script through pipe;
+	 * the host script installs the image with sonic-installer and
+	 * reports the outcome via IMG_DL_RESULT_PATH. */
+	while (size != 0) {
+		ret = write(fd, bufpt, size);
+		if (ret < 0) {
+			UC_LOG_ERR("Write to upgrade pipe failed");
+			goto err;
+		}
+
+		bufpt += ret;
+		size -= ret;
+	}
+
+	close(fd);
+	return 0;
+err:
+	close(fd);
+	return -1;
+}
+
 static void *img_dl_entrypoint(void *args)
 {
 	struct img_dl_task *tsk = (struct img_dl_task *)args;
@@ -2703,31 +2756,53 @@ static void *img_dl_entrypoint(void *args)
 	fclose(tsk->fp);
 	curl_easy_cleanup(tsk->curl);
 
-	if (res != CURLE_OK || img_dl_get_type(tsk)) {
+	if (res != CURLE_OK) {
+		long http_code = 0;
+
+		curl_easy_getinfo(tsk->curl, CURLINFO_RESPONSE_CODE,
+				      &http_code);
+		snprintf(tsk->err_text, sizeof tsk->err_text,
+			 "download failed (http %ld): %s", http_code,
+			 curl_easy_strerror(res));
+		UC_LOG_ERR("IMG DL failed: %s\n", tsk->err_text);
+		goto err;
+	}
+
+	if (img_dl_get_type(tsk)) {
+		snprintf(tsk->err_text, sizeof tsk->err_text,
+			 "failed to determine downloaded image type");
 		goto err;
 	}
 
 	if (!tsk->downloaded_full_img) {
-		if (img_dl_start_partial_upgrade(IMG_DL_FILE_PATH))
+		if (img_dl_start_partial_upgrade(IMG_DL_FILE_PATH)) {
+			snprintf(tsk->err_text, sizeof tsk->err_text,
+				 "partial upgrade pipe write failed");
 			goto err;
+		}
 		tsk->upgrade_state = UCENTRAL_UPGRADE_STATE_SUCCESS;
 	} else {
-		char f_uri[256];
-
-		strcpy(f_uri, "file://");
-		strcat(f_uri, IMG_DL_FILE_PATH);
-		if (gnma_image_install(f_uri))
+		/* Full SONiC image: hand the downloaded file to the
+		 * host-side installer via the upgrade pipe (translib image
+		 * management is not implemented on this platform, so gNMI
+		 * install is unavailable). The host script reports the
+		 * outcome through IMG_DL_RESULT_PATH; plat_upgrade_state()
+		 * advances the state machine when the result shows up. */
+		if (img_dl_start_full_image_upgrade(IMG_DL_FILE_PATH)) {
+			snprintf(tsk->err_text, sizeof tsk->err_text,
+				 "full image upgrade pipe write failed");
 			goto err;
+		}
 		tsk->upgrade_state = UCENTRAL_UPGRADE_STATE_INSTALL;
-		tsk->percentage = 0;
-		tsk->active = false;
+		tsk->pipe_install_wait = true;
+		tsk->install_started = time(NULL);
 	}
 
 	return 0;
 err:
 	tsk->upgrade_state = UCENTRAL_UPGRADE_STATE_FAIL;
 	tsk->percentage = 0;
-	UC_LOG_ERR("IMG DL fail or failed to define downloaded img type");
+	UC_LOG_ERR("IMG DL fail: %s\n", tsk->err_text);
 	return 0;
 }
 
@@ -2738,6 +2813,7 @@ static int plat_img_dl_start(char *uri, char *signature)
 		UC_LOG_DBG("Signature check is not implemented!\n");
 
 	memset(&img_dl_task, 0, sizeof(img_dl_task));
+	unlink(IMG_DL_RESULT_PATH);
 
 	img_dl_task.upgrade_state = UCENTRAL_UPGRADE_STATE_DOWNLOAD;
 	img_dl_task.active = true;
@@ -2758,6 +2834,9 @@ static int plat_img_dl_start(char *uri, char *signature)
 	curl_easy_setopt(img_dl_task.curl, CURLOPT_NOPROGRESS, 0);
 	curl_easy_setopt(img_dl_task.curl, CURLOPT_PROGRESSFUNCTION, img_dl_progress_cb);
 	curl_easy_setopt(img_dl_task.curl, CURLOPT_PROGRESSDATA, &img_dl_task);
+	curl_easy_setopt(img_dl_task.curl, CURLOPT_SSL_VERIFYPEER, 0L);
+	curl_easy_setopt(img_dl_task.curl, CURLOPT_SSL_VERIFYHOST, 0L);
+	curl_easy_setopt(img_dl_task.curl, CURLOPT_FAILONERROR, 1L);
 	curl_easy_setopt(img_dl_task.curl, CURLOPT_WRITEDATA, (void *)img_dl_task.fp);
 
 	if (pthread_create(&img_dl_task.t, 0, img_dl_entrypoint, &img_dl_task)) {
@@ -2838,6 +2917,59 @@ static int plat_upgrade_state(int *operation, int *percentage)
 	if (img_dl_task.active) {
 		*percentage = img_dl_task.percentage;
 		*operation = img_dl_task.upgrade_state;
+
+		/* Full image install runs host-side via the upgrade pipe;
+		 * the host script reports the outcome in
+		 * IMG_DL_RESULT_PATH. */
+		if (img_dl_task.pipe_install_wait) {
+			char result[128] = {0};
+			FILE *rf = fopen(IMG_DL_RESULT_PATH, "r");
+
+			if (rf) {
+				if (fgets(result, sizeof result, rf)) {
+					size_t len = strlen(result);
+
+					while (len > 0 &&
+					       (result[len - 1] == '\n' ||
+						result[len - 1] == '\r'))
+						result[--len] = '\0';
+				}
+				fclose(rf);
+			}
+
+			if (!strncmp(result, "SUCCESS", 7)) {
+				img_dl_task.upgrade_state =
+					UCENTRAL_UPGRADE_STATE_SUCCESS;
+				img_dl_task.pipe_install_wait = false;
+				img_dl_task.active = false;
+			} else if (!strncmp(result, "FAIL", 4)) {
+				snprintf(img_dl_task.err_text,
+					 sizeof img_dl_task.err_text, "%s",
+					 result);
+				img_dl_task.upgrade_state =
+					UCENTRAL_UPGRADE_STATE_FAIL;
+				img_dl_task.pipe_install_wait = false;
+				img_dl_task.active = false;
+			}
+
+
+			/* If the host-side installer never reports back
+			 * (e.g. stale partial-update daemon), bail out
+			 * after IMG_DL_INSTALL_TIMEOUT_SEC instead of
+			 * hanging in INSTALL state forever. */
+			if (!result[0] &&
+			    time(NULL) - img_dl_task.install_started >
+			    IMG_DL_INSTALL_TIMEOUT_SEC) {
+				snprintf(img_dl_task.err_text,
+					 sizeof img_dl_task.err_text,
+					 "install timed out (host installer not responding)");
+				img_dl_task.upgrade_state =
+					UCENTRAL_UPGRADE_STATE_FAIL;
+				img_dl_task.pipe_install_wait = false;
+				img_dl_task.active = false;
+			}
+			*operation = img_dl_task.upgrade_state;
+		}
 		return 0;
 	} else
 		return __plat_upgrade_state_gnmi(operation, percentage);

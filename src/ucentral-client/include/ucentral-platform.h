@@ -692,6 +692,7 @@ struct plat_state_info {
 struct plat_upgrade_info {
 	int operation;
 	int percentage;
+	char error[128];
 };
 
 struct plat_health_info {
