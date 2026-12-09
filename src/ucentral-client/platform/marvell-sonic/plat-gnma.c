@@ -312,6 +312,7 @@ static struct img_dl_task {
 	uint8_t upgrade_state;
 	char err_text[128];
 	time_t install_started;
+	bool reboot_by_host;
 } img_dl_task;
 
 static struct script_ctx {
@@ -1429,6 +1430,8 @@ static int upgrade_periodic_cb(void *data)
 
 	snprintf(upgrade.error, sizeof upgrade.error, "%s",
 		 img_dl_task.err_text);
+
+	upgrade.reboot_by_host = img_dl_task.reboot_by_host;
 
 	if (cb)
 		if (cb(&upgrade))
@@ -2781,6 +2784,7 @@ static void *img_dl_entrypoint(void *args)
 			goto err;
 		}
 		tsk->upgrade_state = UCENTRAL_UPGRADE_STATE_SUCCESS;
+		tsk->reboot_by_host = true;
 	} else {
 		/* Full SONiC image: hand the downloaded file to the
 		 * host-side installer via the upgrade pipe (translib image

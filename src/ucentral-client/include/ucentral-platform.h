@@ -693,6 +693,7 @@ struct plat_upgrade_info {
 	int operation;
 	int percentage;
 	char error[128];
+	bool reboot_by_host;
 };
 
 struct plat_health_info {

@@ -2849,7 +2849,7 @@ int upgrade_status_send(struct plat_upgrade_info *upgrade)
 		event_firmware_upgrade_send("success", -1 /* unused */, NULL);
 		UC_LOG_DBG("upgrade OK\n");
 		/* once instalation finished - reboot device */
-		if (plat_reboot())
+		if (!upgrade->reboot_by_host && plat_reboot())
 			UC_LOG_ERR("reboot failed\n");
 
 		return 1;
