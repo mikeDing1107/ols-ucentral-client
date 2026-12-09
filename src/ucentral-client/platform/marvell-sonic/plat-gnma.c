@@ -2591,6 +2591,7 @@ int plat_info_get(struct plat_platform_info *info)
 	snprintf(info->platform, sizeof info->platform, "%s", md.platform);
 	snprintf(info->hwsku, sizeof info->hwsku, "%s", md.hwsku);
 	snprintf(info->mac, sizeof info->mac, "%s", md.mac);
+	snprintf(info->model_name, sizeof info->model_name, "%s", md.model_name);
 
 	return 0;
 }

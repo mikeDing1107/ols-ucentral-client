@@ -41,6 +41,7 @@ struct gnma_metadata {
 	char platform[GNMA_METADATA_STR_MAX_LEN];
 	char hwsku[GNMA_METADATA_STR_MAX_LEN];
 	char mac[GNMA_METADATA_STR_MAX_LEN];
+	char model_name[GNMA_METADATA_STR_MAX_LEN];
 };
 
 struct gnma_syslog_cfg {

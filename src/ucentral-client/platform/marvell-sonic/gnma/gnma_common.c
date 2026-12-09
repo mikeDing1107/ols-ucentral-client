@@ -2712,8 +2712,10 @@ int gnma_metadata_get(struct gnma_metadata *md)
 		"/sonic-device-metadata:sonic-device_metadata/DEVICE_METADATA/localhost/hwsku";
 	static char path_platform[] =
 		"/sonic-device-metadata:sonic-device_metadata/DEVICE_METADATA/localhost/platform";
+	static char path_model_name[] =
+		"/sonic-device-metadata:sonic-device_metadata/DEVICE_METADATA/localhost/model_name";
 	char *buf = 0;
-	cJSON *root_mac = 0, *root_hwsku = 0, *root_platform = 0, *val = 0;
+	cJSON *root_mac = 0, *root_hwsku = 0, *root_platform = 0, *root_model_name = 0, *val = 0;
 	int ret = GNMA_ERR_COMMON;
 
 	if (gnmi_jsoni_get_alloc(main_switch, path_mac, &buf, 0,
@@ -2736,6 +2738,20 @@ int gnma_metadata_get(struct gnma_metadata *md)
 	}
 	root_platform = cJSON_Parse(buf);
 	ZFREE(buf);
+
+	if (!gnmi_jsoni_get_alloc(main_switch, path_model_name, &buf, 0,
+				 DEFAULT_TIMEOUT_US)) {
+		root_model_name = cJSON_Parse(buf);
+		ZFREE(buf);
+
+		GNMI_C_CONNECTOR_DEBUG_LOG("model_name JSON Response: %s\n",
+					   cJSON_Print(root_model_name));
+		val = cJSON_GetObjectItemCaseSensitive(
+			root_model_name, "sonic-device_metadata:model_name");
+		if (cJSON_IsString(val))
+			snprintf(md->model_name, sizeof md->model_name, "%s",
+				 cJSON_GetStringValue(val));
+	}
 
 	GNMI_C_CONNECTOR_DEBUG_LOG("plat JSON Response: %s\n", cJSON_Print(root_platform));
 
@@ -2767,6 +2783,7 @@ err:
 	cJSON_Delete(root_platform);
 	cJSON_Delete(root_hwsku);
 	cJSON_Delete(root_mac);
+	cJSON_Delete(root_model_name);
 	return ret;
 }
 

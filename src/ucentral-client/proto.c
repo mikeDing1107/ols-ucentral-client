@@ -498,10 +498,73 @@ static char* get_sonic_firmware_version(void) {
     return NULL;
 }
 
+static int get_sonic_vendor_product(char *vendor, size_t vlen,
+				    char *product, size_t plen)
+{
+	FILE *fp = fopen(SONIC_VERSION_FILE, "r");
+	char line[256];
+
+	if (!fp) {
+		UC_LOG_ERR("Failed to open %s", SONIC_VERSION_FILE);
+		return -1;
+	}
+
+	while (fgets(line, sizeof(line), fp)) {
+		if (strncmp(line, "vendor:", 7) == 0 && !vendor[0]) {
+			char *value = line + 7;
+
+			while (*value && isspace((unsigned char)*value))
+				value++;
+
+			size_t len = strlen(value);
+			while (len > 0 && isspace((unsigned char)value[len - 1]))
+				value[--len] = '\0';
+
+			if (len >= 2 && ((value[0] == '\'' && value[len - 1] == '\'') ||
+					 (value[0] == '"' && value[len - 1] == '"'))) {
+				value[len - 1] = '\0';
+				value++;
+			}
+
+			snprintf(vendor, vlen, "%s", value);
+		} else if (strncmp(line, "product:", 8) == 0 && !product[0]) {
+			char *value = line + 8;
+
+			while (*value && isspace((unsigned char)*value))
+				value++;
+
+			size_t len = strlen(value);
+			while (len > 0 && isspace((unsigned char)value[len - 1]))
+				value[--len] = '\0';
+
+			if (len >= 2 && ((value[0] == '\'' && value[len - 1] == '\'') ||
+					 (value[0] == '"' && value[len - 1] == '"'))) {
+				value[len - 1] = '\0';
+				value++;
+			}
+
+			snprintf(product, plen, "%s", value);
+		}
+	}
+
+	fclose(fp);
+
+	if (!vendor[0] || !product[0]) {
+		UC_LOG_ERR("vendor/product not found in %s", SONIC_VERSION_FILE);
+		return -1;
+	}
+
+	return 0;
+}
+
 void connect_send(void) {
 	/* WIP: TMP hardcode; to be removed*/
 	unsigned mac[6];
 	struct plat_platform_info pinfo = {0};
+	char compatible[PLATFORM_INFO_STR_MAX_LEN + 32];
+	char model_str[2 * PLATFORM_INFO_STR_MAX_LEN + 32];
+	char model_vendor[PLATFORM_INFO_STR_MAX_LEN];
+	char model_product[PLATFORM_INFO_STR_MAX_LEN];
 	struct plat_metrics_cfg restore_metrics = {0};
 	struct blob blob = {0};
 	uint64_t uuid_buf; /* fixed storage size */
@@ -602,11 +665,26 @@ void connect_send(void) {
 			UC_LOG_DBG("schema version added to connect.capabilities.version");
 	}
 
-	if (!cJSON_AddStringToObject(cap, "compatible", pinfo.hwsku))
-		goto err;
-
-	if (!cJSON_AddStringToObject(cap, "model", pinfo.platform))
-		goto err;
+	if (pinfo.model_name[0]) {
+		snprintf(compatible, sizeof compatible, "sercomm_%s",
+			 pinfo.model_name);
+		if (!cJSON_AddStringToObject(cap, "compatible", compatible))
+			goto err;
+		if (get_sonic_vendor_product(model_vendor, sizeof model_vendor,
+					     model_product, sizeof model_product))
+			snprintf(model_str, sizeof model_str, "%s",
+				 pinfo.platform);
+		else
+			snprintf(model_str, sizeof model_str, "%s %s",
+				 model_vendor, model_product);
+		if (!cJSON_AddStringToObject(cap, "model", model_str))
+			goto err;
+	} else {
+		if (!cJSON_AddStringToObject(cap, "compatible", pinfo.hwsku))
+			goto err;
+		if (!cJSON_AddStringToObject(cap, "model", pinfo.platform))
+			goto err;
+	}
 
 	if (!cJSON_AddStringToObject(cap, "platform", "switch"))
 		goto err;

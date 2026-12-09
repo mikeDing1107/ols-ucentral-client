@@ -342,6 +342,7 @@ struct plat_platform_info {
 	char platform[PLATFORM_INFO_STR_MAX_LEN];
 	char hwsku[PLATFORM_INFO_STR_MAX_LEN];
 	char mac[PLATFORM_INFO_STR_MAX_LEN];
+	char model_name[PLATFORM_INFO_STR_MAX_LEN];
 };
 
 struct plat_alarm {
