@@ -449,6 +449,48 @@ struct plat_port_isolation_cfg {
 	size_t sessions_num;
 };
 
+/* Port mirror session configuration (SPAN/ERSPAN) */
+enum plat_port_mirror_type {
+	PLAT_PORT_MIRROR_TYPE_SPAN = 0,
+	PLAT_PORT_MIRROR_TYPE_ERSPAN,
+};
+
+enum plat_port_mirror_direction {
+	PLAT_PORT_MIRROR_DIR_RX = 0,
+	PLAT_PORT_MIRROR_DIR_TX,
+	PLAT_PORT_MIRROR_DIR_BOTH,
+};
+
+#define PLAT_MIRROR_SESSION_NAME_MAX_LEN (64)
+#define PLAT_MIRROR_IP_STR_MAX_LEN (64)
+#define PLAT_MIRROR_MONITOR_PORTS_MAX_LEN (2048)
+#define PLAT_MIRROR_GRE_TYPE_MAX_LEN (16)
+/* Max mirror sessions supported by the platform (SPAN+ERSPAN combined).
+ * SAI object_type_get_availability returns 7 on Marvell Prestera DX45xx. */
+#define PLAT_MAX_MIRROR_SESSIONS (7)
+
+struct plat_port_mirror_session {
+	char name[PLAT_MIRROR_SESSION_NAME_MAX_LEN];
+	enum plat_port_mirror_type type;
+	/* SPAN: analysis (destination) port */
+	char analysis_port[PORT_MAX_NAME_LEN];
+	/* Comma-separated monitor (source) ports */
+	char monitor_ports[PLAT_MIRROR_MONITOR_PORTS_MAX_LEN];
+	/* ERSPAN */
+	char src_ip[PLAT_MIRROR_IP_STR_MAX_LEN];
+	char dst_ip[PLAT_MIRROR_IP_STR_MAX_LEN];
+	uint8_t dscp;
+	uint8_t ttl;
+	char gre_type[PLAT_MIRROR_GRE_TYPE_MAX_LEN];
+	int queue; /* -1 when not set */
+	enum plat_port_mirror_direction direction;
+};
+
+struct plat_port_mirror_cfg {
+	struct plat_port_mirror_session *sessions;
+	size_t sessions_num;
+};
+
 struct plat_cfg {
 	struct plat_unit unit;
 	/* Alloc all ports, but access them only if bit is set. */
@@ -478,6 +520,7 @@ struct plat_cfg {
 		struct plat_ieee8021x_dac_list *das_dac_list;
 	} ieee8021x;
 	struct plat_port_isolation_cfg port_isolation_cfg;
+	struct plat_port_mirror_cfg port_mirror_cfg;
 };
 
 struct plat_learned_mac_addr {

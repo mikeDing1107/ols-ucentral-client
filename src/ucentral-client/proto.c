@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <arpa/inet.h>
+#include <strings.h>
 
 #include <cjson/cJSON.h>
 #include <curl/curl.h>
@@ -1926,6 +1927,211 @@ static int cfg_switch_ieee8021x_parse(cJSON *sw, struct plat_cfg *cfg)
 	return 0;
 }
 
+static int cfg_switch_port_mirror_type_to_num(const char *str,
+					 enum plat_port_mirror_type *type)
+{
+	if (!strcasecmp(str, "span")) {
+		*type = PLAT_PORT_MIRROR_TYPE_SPAN;
+		return 0;
+	}
+	if (!strcasecmp(str, "erspan")) {
+		*type = PLAT_PORT_MIRROR_TYPE_ERSPAN;
+		return 0;
+	}
+	return -1;
+}
+
+static int cfg_switch_port_mirror_direction_to_num(const char *str,
+				 enum plat_port_mirror_direction *dir)
+{
+	if (!strcasecmp(str, "rx")) {
+		*dir = PLAT_PORT_MIRROR_DIR_RX;
+		return 0;
+	}
+	if (!strcasecmp(str, "tx")) {
+		*dir = PLAT_PORT_MIRROR_DIR_TX;
+		return 0;
+	}
+	if (!strcasecmp(str, "both")) {
+		*dir = PLAT_PORT_MIRROR_DIR_BOTH;
+		return 0;
+	}
+	return -1;
+}
+
+static int cfg_switch_port_mirror_parse(cJSON *sw, struct plat_cfg *cfg)
+{
+	cJSON *arr, *iter, *obj, *mon_ports, *p;
+	struct plat_port_mirror_session *sess_arr;
+	size_t sessions_num = 0, i = 0;
+	const char *str;
+	char *pos;
+	size_t remain;
+	int n, num;
+
+	arr = cJSON_GetObjectItemCaseSensitive(sw, "port-mirror");
+	if (!arr)
+		return 0;
+	if (!cJSON_IsArray(arr)) {
+		UC_LOG_ERR("switch:port-mirror: Array expected\n");
+		return -1;
+	}
+
+	cJSON_ArrayForEach(iter, arr) {
+		if (!cJSON_IsObject(iter)) {
+			UC_LOG_ERR("switch:port-mirror:<element>: Object expected\n");
+			return -1;
+		}
+		sessions_num++;
+	}
+
+	if (sessions_num > PLAT_MAX_MIRROR_SESSIONS) {
+		UC_LOG_ERR("switch:port-mirror: too many sessions (%zu), max is %d\n",
+			   sessions_num, PLAT_MAX_MIRROR_SESSIONS);
+		return -1;
+	}
+
+	if (!sessions_num)
+		return 0;
+
+	sess_arr = calloc(sessions_num, sizeof(struct plat_port_mirror_session));
+	if (!sess_arr) {
+		UC_LOG_ERR("Failed to alloc memory for port-mirror-cfg\n");
+		return -1;
+	}
+	cfg->port_mirror_cfg.sessions = sess_arr;
+
+	cJSON_ArrayForEach(iter, arr) {
+		struct plat_port_mirror_session *s = &sess_arr[i];
+
+		/* session-name (mandatory) */
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "session-name");
+		str = cJSON_GetStringValue(obj);
+		if (!str || !str[0] || strlen(str) > 32) {
+			UC_LOG_ERR("switch:port-mirror:session-name: invalid\n");
+			goto err;
+		}
+		snprintf(s->name, sizeof(s->name), "%s", str);
+
+		/* type: span | erspan (mandatory) */
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "type");
+		str = cJSON_GetStringValue(obj);
+		if (!str || cfg_switch_port_mirror_type_to_num(str, &s->type)) {
+			UC_LOG_ERR("switch:port-mirror:type: invalid '%s'\n",
+				   str ? str : "(null)");
+			goto err;
+		}
+
+		/* monitor-ports (mandatory, at least one) */
+		mon_ports = cJSON_GetObjectItemCaseSensitive(iter, "monitor-ports");
+		if (!cJSON_IsArray(mon_ports) || !cJSON_GetArraySize(mon_ports)) {
+			UC_LOG_ERR("switch:port-mirror:monitor-ports: invalid\n");
+			goto err;
+		}
+		pos = s->monitor_ports;
+		remain = sizeof(s->monitor_ports);
+		cJSON_ArrayForEach(p, mon_ports) {
+			str = cJSON_GetStringValue(p);
+			if (!str || !str[0]) {
+				UC_LOG_ERR("switch:port-mirror:monitor-ports: invalid port\n");
+				goto err;
+			}
+			if (pos != s->monitor_ports)
+				n = snprintf(pos, remain, ",%s", str);
+			else
+				n = snprintf(pos, remain, "%s", str);
+			if (n < 0 || (size_t)n >= remain) {
+				UC_LOG_ERR("switch:port-mirror:monitor-ports: too long\n");
+				goto err;
+			}
+			pos += n;
+			remain -= (size_t)n;
+		}
+
+		/* direction (optional, default both) */
+		s->direction = PLAT_PORT_MIRROR_DIR_BOTH;
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "direction");
+		str = cJSON_GetStringValue(obj);
+		if (str &&
+		    cfg_switch_port_mirror_direction_to_num(str, &s->direction)) {
+			UC_LOG_ERR("switch:port-mirror:direction: invalid '%s'\n", str);
+			goto err;
+		}
+
+		/* queue (optional, 0..255) */
+		s->queue = -1;
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "queue");
+		if (obj && cJSON_IsNumber(obj)) {
+			num = (int)cJSON_GetNumberValue(obj);
+			if (num < 0 || num > 255) {
+				UC_LOG_ERR("switch:port-mirror:queue: invalid '%d'\n", num);
+				goto err;
+			}
+			s->queue = num;
+		}
+
+		if (s->type == PLAT_PORT_MIRROR_TYPE_SPAN) {
+			obj = cJSON_GetObjectItemCaseSensitive(iter, "analysis-port");
+			str = cJSON_GetStringValue(obj);
+			if (!str || !str[0]) {
+				UC_LOG_ERR("switch:port-mirror:analysis-port: missing for SPAN\n");
+				goto err;
+			}
+			snprintf(s->analysis_port, sizeof(s->analysis_port), "%s", str);
+		} else {
+			/* ERSPAN */
+			obj = cJSON_GetObjectItemCaseSensitive(iter, "src-ip");
+			str = cJSON_GetStringValue(obj);
+			if (!str || (inet_pton(AF_INET, str, &(struct in_addr){0}) != 1 &&
+				     inet_pton(AF_INET6, str, &(struct in6_addr){0}) != 1)) {
+				UC_LOG_ERR("switch:port-mirror:src-ip: invalid '%s'\n",
+					   str ? str : "(null)");
+				goto err;
+			}
+			snprintf(s->src_ip, sizeof(s->src_ip), "%s", str);
+
+			obj = cJSON_GetObjectItemCaseSensitive(iter, "dst-ip");
+			str = cJSON_GetStringValue(obj);
+			if (!str || (inet_pton(AF_INET, str, &(struct in_addr){0}) != 1 &&
+				     inet_pton(AF_INET6, str, &(struct in6_addr){0}) != 1)) {
+				UC_LOG_ERR("switch:port-mirror:dst-ip: invalid '%s'\n",
+					   str ? str : "(null)");
+				goto err;
+			}
+			snprintf(s->dst_ip, sizeof(s->dst_ip), "%s", str);
+
+			obj = cJSON_GetObjectItemCaseSensitive(iter, "dscp");
+			num = !obj ? -1 : (int)cJSON_GetNumberValue(obj);
+			if (num < 0 || num > 63) {
+				UC_LOG_ERR("switch:port-mirror:dscp: invalid '%d'\n", num);
+				goto err;
+			}
+			s->dscp = (uint8_t)num;
+
+			obj = cJSON_GetObjectItemCaseSensitive(iter, "ttl");
+			num = !obj ? -1 : (int)cJSON_GetNumberValue(obj);
+			if (num < 1 || num > 255) {
+				UC_LOG_ERR("switch:port-mirror:ttl: invalid '%d'\n", num);
+				goto err;
+			}
+			s->ttl = (uint8_t)num;
+
+			obj = cJSON_GetObjectItemCaseSensitive(iter, "gre-type");
+			str = cJSON_GetStringValue(obj);
+			if (str)
+				snprintf(s->gre_type, sizeof(s->gre_type), "%s", str);
+		}
+		i++;
+	}
+
+	cfg->port_mirror_cfg.sessions_num = sessions_num;
+	return 0;
+err:
+	free(cfg->port_mirror_cfg.sessions);
+	cfg->port_mirror_cfg.sessions = NULL;
+	return -1;
+}
+
 static int cfg_switch_parse(cJSON *root, struct plat_cfg *cfg)
 {
 	cJSON *sw, *obj, *iter, *arr, *port_isolation;
@@ -1999,6 +2205,11 @@ static int cfg_switch_parse(cJSON *root, struct plat_cfg *cfg)
 	port_isolation = cJSON_GetObjectItemCaseSensitive(sw, "port-isolation");
 	if (port_isolation && cfg_switch_port_isolation_parse(port_isolation, &cfg->port_isolation_cfg)) {
 		UC_LOG_ERR("port-isolation config parse failed\n");
+		return -1;
+	}
+
+	if (cfg_switch_port_mirror_parse(sw, cfg)) {
+		UC_LOG_ERR("port-mirror config parse failed\n");
 		return -1;
 	}
 

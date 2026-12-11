@@ -2098,6 +2098,109 @@ err_path_alloc:
 	return ret;
 }
 
+int gnma_mirror_session_remove(struct gnma_change *c, const char *name)
+{
+	char *path;
+	int ret;
+
+	ret = asprintf(&path,
+		"/sonic-mirror-session:sonic-mirror-session/MIRROR_SESSION/MIRROR_SESSION_LIST[name=%s]",
+		name);
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	ret = gnmi_setrq_add_delete((struct gnmi_setrq *)c, path);
+	free(path);
+	return ret ? GNMA_ERR_COMMON : GNMA_OK;
+}
+
+int gnma_mirror_session_set(struct gnma_change *c,
+			    const struct gnma_mirror_session *s)
+{
+	char *path;
+	cJSON *root, *arr, *val;
+	int ret = GNMA_ERR_COMMON;
+
+	ret = asprintf(&path,
+		"/sonic-mirror-session:sonic-mirror-session/MIRROR_SESSION/MIRROR_SESSION_LIST");
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	root = cJSON_CreateObject();
+	if (!root)
+		goto err_root_alloc;
+
+	arr = cJSON_AddArrayToObject(root, "sonic-mirror-session:MIRROR_SESSION_LIST");
+	if (!arr)
+		goto err_json;
+
+	val = cJSON_CreateObject();
+	if (!val)
+		goto err_json;
+	if (!cJSON_AddItemToArray(arr, val)) {
+		cJSON_Delete(val);
+		goto err_json;
+	}
+
+	if (!cJSON_AddStringToObject(val, "name", s->name))
+		goto err_json;
+
+	if (s->type == GNMA_MIRROR_SESSION_TYPE_SPAN) {
+		if (!cJSON_AddStringToObject(val, "type", "SPAN"))
+			goto err_json;
+		if (!cJSON_AddStringToObject(val, "dst_port", s->analysis_port))
+			goto err_json;
+	} else {
+		if (!cJSON_AddStringToObject(val, "type", "ERSPAN"))
+			goto err_json;
+		if (!cJSON_AddStringToObject(val, "src_ip", s->src_ip))
+			goto err_json;
+		if (!cJSON_AddStringToObject(val, "dst_ip", s->dst_ip))
+			goto err_json;
+		if (!cJSON_AddNumberToObject(val, "dscp", s->dscp))
+			goto err_json;
+		if (!cJSON_AddNumberToObject(val, "ttl", s->ttl))
+			goto err_json;
+		if (s->gre_type[0] &&
+		    !cJSON_AddStringToObject(val, "gre_type", s->gre_type))
+			goto err_json;
+	}
+
+	if (s->monitor_ports[0] &&
+	    !cJSON_AddStringToObject(val, "src_port", s->monitor_ports))
+		goto err_json;
+
+	switch (s->direction) {
+	case GNMA_MIRROR_DIR_RX:
+		if (!cJSON_AddStringToObject(val, "direction", "RX"))
+			goto err_json;
+		break;
+	case GNMA_MIRROR_DIR_TX:
+		if (!cJSON_AddStringToObject(val, "direction", "TX"))
+			goto err_json;
+		break;
+	default:
+		if (!cJSON_AddStringToObject(val, "direction", "BOTH"))
+			goto err_json;
+		break;
+	}
+
+	if (s->queue >= 0 &&
+	    !cJSON_AddNumberToObject(val, "queue", s->queue))
+		goto err_json;
+
+	ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
+	if (ret)
+		goto err_json;
+
+	ret = GNMA_OK;
+err_json:
+	cJSON_Delete(root);
+err_root_alloc:
+	free(path);
+	return ret;
+}
+
 int gnma_vlan_create(struct gnma_change *c, uint16_t vid) /* TODO: ret oid */
 {
 	char vlan_name[32];

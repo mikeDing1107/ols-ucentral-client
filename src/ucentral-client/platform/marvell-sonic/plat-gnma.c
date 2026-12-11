@@ -4890,6 +4890,126 @@ static int config_system_password_apply(struct plat_cfg *cfg)
 	return 0;
 }
 
+#define MIRROR_APPLIED_STATE_PATH "/var/lib/ucentral/mirror_sessions_applied"
+
+static int plat_mirror_applied_load(char names[][PLAT_MIRROR_SESSION_NAME_MAX_LEN],
+				    size_t *count)
+{
+	FILE *fp;
+	char buf[PLAT_MIRROR_SESSION_NAME_MAX_LEN];
+	size_t n = 0;
+
+	fp = fopen(MIRROR_APPLIED_STATE_PATH, "r");
+	if (!fp)
+		return 0; /* no prior state */
+
+	while (n < PLAT_MAX_MIRROR_SESSIONS &&
+	       fgets(buf, sizeof(buf), fp)) {
+		buf[strcspn(buf, "\n")] = 0;
+		if (buf[0])
+			snprintf(names[n++], PLAT_MIRROR_SESSION_NAME_MAX_LEN,
+				 "%s", buf);
+	}
+	fclose(fp);
+	*count = n;
+	return 0;
+}
+
+static void plat_mirror_applied_save(struct plat_cfg *cfg)
+{
+	FILE *fp;
+	size_t i;
+
+	fp = fopen(MIRROR_APPLIED_STATE_PATH, "w");
+	if (!fp) {
+		UC_LOG_ERR("cannot save mirror applied state");
+		return;
+	}
+	for (i = 0; i < cfg->port_mirror_cfg.sessions_num; ++i)
+		fprintf(fp, "%s\n", cfg->port_mirror_cfg.sessions[i].name);
+	fclose(fp);
+}
+
+static int config_port_mirror_apply(struct plat_cfg *cfg)
+{
+	struct gnma_change *c;
+	struct gnma_mirror_session gs;
+	char applied[PLAT_MAX_MIRROR_SESSIONS][PLAT_MIRROR_SESSION_NAME_MAX_LEN];
+	size_t applied_cnt = 0, i, j;
+	int ret = 0;
+	bool found;
+
+	/* Reconciliation via tracked applied sessions (the translib generic GET
+	 * returns no data for sonic-mirror-session, so CONFIG_DB cannot be
+	 * enumerated): remove sessions applied before but no longer desired
+	 * (gNMI delete, same translib route as VLAN), then batch-set the
+	 * desired sessions in one gNMI Set. */
+	plat_mirror_applied_load(applied, &applied_cnt);
+
+	if (!(c = gnma_change_create())) {
+		UC_LOG_ERR("gnma_change_create failed");
+		return -1;
+	}
+
+	for (i = 0; i < applied_cnt; ++i) {
+		found = false;
+		for (j = 0; j < cfg->port_mirror_cfg.sessions_num; ++j) {
+			if (!strcmp(applied[i],
+				    cfg->port_mirror_cfg.sessions[j].name)) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			UC_LOG_DBG("removing stale mirror session %s", applied[i]);
+			if (gnma_mirror_session_remove(c, applied[i])) {
+				UC_LOG_ERR("gnma_mirror_session_remove failed for %s",
+					   applied[i]);
+				ret = -1;
+				goto out;
+			}
+		}
+	}
+
+	for (i = 0; i < cfg->port_mirror_cfg.sessions_num; ++i) {
+		const struct plat_port_mirror_session *ps =
+			&cfg->port_mirror_cfg.sessions[i];
+
+		memset(&gs, 0, sizeof(gs));
+		snprintf(gs.name, sizeof(gs.name), "%s", ps->name);
+		gs.type = (ps->type == PLAT_PORT_MIRROR_TYPE_SPAN) ?
+			GNMA_MIRROR_SESSION_TYPE_SPAN :
+			GNMA_MIRROR_SESSION_TYPE_ERSPAN;
+		snprintf(gs.analysis_port, sizeof(gs.analysis_port), "%s",
+			 ps->analysis_port);
+		snprintf(gs.monitor_ports, sizeof(gs.monitor_ports), "%s",
+			 ps->monitor_ports);
+		snprintf(gs.src_ip, sizeof(gs.src_ip), "%s", ps->src_ip);
+		snprintf(gs.dst_ip, sizeof(gs.dst_ip), "%s", ps->dst_ip);
+		gs.dscp = ps->dscp;
+		gs.ttl = ps->ttl;
+		snprintf(gs.gre_type, sizeof(gs.gre_type), "%s", ps->gre_type);
+		gs.queue = ps->queue;
+		gs.direction = (enum gnma_mirror_session_direction)ps->direction;
+
+		if (gnma_mirror_session_set(c, &gs)) {
+			UC_LOG_ERR("gnma_mirror_session_set failed for '%s'", ps->name);
+			ret = -1;
+			goto out;
+		}
+	}
+
+	if ((ret = gnma_change_exec(c))) {
+		UC_LOG_ERR("gnma_change_exec failed");
+	} else {
+		plat_mirror_applied_save(cfg);
+	}
+
+out:
+	gnma_change_destory(c);
+	return ret ? -1 : 0;
+}
+
 int plat_config_apply(struct plat_cfg *cfg, uint32_t id)
 {
 	int ret;
@@ -4915,6 +5035,10 @@ int plat_config_apply(struct plat_cfg *cfg, uint32_t id)
 	ret = config_unit_apply(cfg);
 
 	ret = config_stp_apply(cfg);
+
+	ret = config_port_mirror_apply(cfg);
+	if (ret)
+		return -1;
 
 	ret = config_vlan_ipv4_apply(cfg);
 
@@ -4969,6 +5093,7 @@ void plat_config_destroy(struct plat_cfg *cfg)
 					   port_node);
 	}
 	free(cfg->port_isolation_cfg.sessions);
+	free(cfg->port_mirror_cfg.sessions);
 
 	UCENTRAL_LIST_DESTROY_SAFE(&cfg->radius_hosts_list,
 			hosts_node);

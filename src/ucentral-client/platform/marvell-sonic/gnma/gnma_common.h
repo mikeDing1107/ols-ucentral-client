@@ -391,6 +391,43 @@ int gnma_vlan_member_create(struct gnma_change *, uint16_t vid,
 			    struct gnma_port_key *port_key, bool tagged);
 int gnma_vlan_member_remove(struct gnma_change *, uint16_t vid,
 			    struct gnma_port_key *port_key);
+#define GNMA_MIRROR_SESSION_NAME_MAX_LEN (64)
+#define GNMA_MIRROR_IP_STR_MAX_LEN (64)
+#define GNMA_MIRROR_MONITOR_PORTS_MAX_LEN (2048)
+#define GNMA_MIRROR_GRE_TYPE_MAX_LEN (16)
+#define GNMA_MAX_MIRROR_SESSIONS (8)
+
+enum gnma_mirror_session_type {
+	GNMA_MIRROR_SESSION_TYPE_SPAN = 0,
+	GNMA_MIRROR_SESSION_TYPE_ERSPAN,
+};
+
+enum gnma_mirror_session_direction {
+	GNMA_MIRROR_DIR_RX = 0,
+	GNMA_MIRROR_DIR_TX,
+	GNMA_MIRROR_DIR_BOTH,
+};
+
+struct gnma_mirror_session {
+	char name[GNMA_MIRROR_SESSION_NAME_MAX_LEN];
+	enum gnma_mirror_session_type type;
+	/* SPAN: analysis (destination) port */
+	char analysis_port[GNMA_PORT_KEY_LEN];
+	/* Comma-separated monitor (source) ports */
+	char monitor_ports[GNMA_MIRROR_MONITOR_PORTS_MAX_LEN];
+	/* ERSPAN */
+	char src_ip[GNMA_MIRROR_IP_STR_MAX_LEN];
+	char dst_ip[GNMA_MIRROR_IP_STR_MAX_LEN];
+	uint8_t dscp;
+	uint8_t ttl;
+	char gre_type[GNMA_MIRROR_GRE_TYPE_MAX_LEN];
+	int queue; /* -1 when not set */
+	enum gnma_mirror_session_direction direction;
+};
+
+int gnma_mirror_session_remove(struct gnma_change *c, const char *name);
+int gnma_mirror_session_set(struct gnma_change *c,
+			    const struct gnma_mirror_session *s);
 int gnma_vlan_member_bmap_get(struct gnma_vlan_member_bmap *);
 int gnma_vlan_list_get(BITMAP_DECLARE(, GNMA_MAX_VLANS));
 int gnma_reboot(void);

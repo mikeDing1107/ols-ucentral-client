@@ -1406,11 +1406,29 @@
             "type": "object",
             "properties": {
                 "port-mirror": {
-                    "description": "Enable mirror of traffic from multiple minotor ports to a single analysis port.",
+                    "description": "Enable mirror of traffic from multiple monitor ports to a single analysis port (SPAN) or to a remote analyzer via GRE encapsulation (ERSPAN).",
                     "type": "array",
+                    "maxItems": 7,
                     "items": {
                         "type": "object",
+                        "required": [
+                            "type",
+                            "session-name",
+                            "monitor-ports"
+                        ],
                         "properties": {
+                            "type": {
+                                "description": "Mirror session type: span or erspan.",
+                                "type": "string",
+                                "enum": [
+                                    "span",
+                                    "erspan"
+                                ]
+                            },
+                            "session-name": {
+                                "description": "Unique mirror session name (1-32 chars).",
+                                "type": "string"
+                            },
                             "monitor-ports": {
                                 "description": "The list of ports that we want to mirror.",
                                 "type": "array",
@@ -1419,8 +1437,42 @@
                                 }
                             },
                             "analysis-port": {
-                                "description": "The port that mirror'ed packets should be sent to.",
+                                "description": "The port that mirror'ed packets should be sent to (SPAN).",
                                 "type": "string"
+                            },
+                            "src-ip": {
+                                "description": "ERSPAN source IP of the encapsulated mirrored frame.",
+                                "type": "string"
+                            },
+                            "dst-ip": {
+                                "description": "ERSPAN destination IP of the encapsulated mirrored frame.",
+                                "type": "string"
+                            },
+                            "dscp": {
+                                "description": "ERSPAN outer IP header DSCP value (0-63).",
+                                "type": "integer"
+                            },
+                            "ttl": {
+                                "description": "ERSPAN outer IP header TTL value (1-255).",
+                                "type": "integer"
+                            },
+                            "gre-type": {
+                                "description": "ERSPAN GRE protocol type (hex).",
+                                "type": "string"
+                            },
+                            "queue": {
+                                "description": "Egress queue for mirrored traffic (0-255).",
+                                "type": "integer"
+                            },
+                            "direction": {
+                                "description": "Direction of mirrored traffic.",
+                                "type": "string",
+                                "enum": [
+                                    "rx",
+                                    "tx",
+                                    "both"
+                                ],
+                                "default": "both"
                             }
                         }
                     }
