@@ -1,5 +1,6 @@
 FROM debian:bullseye
 
+RUN printf 'deb http://archive.debian.org/debian bullseye main contrib non-free\ndeb http://archive.debian.org/debian bullseye-updates main contrib non-free\ndeb http://archive.debian.org/debian-security bullseye-security main contrib non-free\n' > /etc/apt/sources.list
 RUN echo "uCentral client support"
 RUN apt-get update && apt-get install --no-install-recommends -y \
   libev4 \
