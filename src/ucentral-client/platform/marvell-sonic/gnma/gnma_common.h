@@ -428,6 +428,20 @@ struct gnma_mirror_session {
 int gnma_mirror_session_remove(struct gnma_change *c, const char *name);
 int gnma_mirror_session_set(struct gnma_change *c,
 			    const struct gnma_mirror_session *s);
+
+#define GNMA_STORM_CONTROL_TYPE_STR_MAX_LEN (32)
+#define GNMA_MAX_STORM_CONTROL_ENTRIES (300)
+
+struct gnma_storm_control {
+	char ifname[GNMA_PORT_KEY_LEN];
+	char storm_type[GNMA_STORM_CONTROL_TYPE_STR_MAX_LEN];
+	uint64_t kbps;
+};
+
+int gnma_storm_control_remove(struct gnma_change *c, const char *ifname,
+			      const char *storm_type);
+int gnma_storm_control_set(struct gnma_change *c,
+			   const struct gnma_storm_control *s);
 int gnma_vlan_member_bmap_get(struct gnma_vlan_member_bmap *);
 int gnma_vlan_list_get(BITMAP_DECLARE(, GNMA_MAX_VLANS));
 int gnma_reboot(void);

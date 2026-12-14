@@ -2132,6 +2132,117 @@ err:
 	return -1;
 }
 
+static int cfg_switch_storm_control_type_check(const char *str)
+{
+	if (!strcasecmp(str, "broadcast") ||
+	    !strcasecmp(str, "unknown-unicast") ||
+	    !strcasecmp(str, "unknown-multicast"))
+		return 0;
+	return -1;
+}
+
+static int cfg_switch_storm_control_parse(cJSON *sw, struct plat_cfg *cfg)
+{
+	cJSON *arr, *iter, *obj;
+	struct plat_storm_control_entry *entry_arr;
+	size_t entries_num = 0, i = 0;
+	uint16_t fp_id;
+	const char *str;
+	double kbps;
+
+	arr = cJSON_GetObjectItemCaseSensitive(sw, "storm-control");
+	if (!arr)
+		return 0;
+	if (!cJSON_IsArray(arr)) {
+		UC_LOG_ERR("switch:storm-control: Array expected\n");
+		return -1;
+	}
+
+	cJSON_ArrayForEach(iter, arr) {
+		if (!cJSON_IsObject(iter)) {
+			UC_LOG_ERR("switch:storm-control:<element>: Object expected\n");
+			return -1;
+		}
+		entries_num++;
+	}
+
+	if (entries_num > PLAT_MAX_STORM_CONTROL_ENTRIES) {
+		UC_LOG_ERR("switch:storm-control: too many entries (%zu), max is %d\n",
+			   entries_num, PLAT_MAX_STORM_CONTROL_ENTRIES);
+		return -1;
+	}
+
+	if (!entries_num)
+		return 0;
+
+	entry_arr = calloc(entries_num, sizeof(struct plat_storm_control_entry));
+	if (!entry_arr) {
+		UC_LOG_ERR("Failed to alloc memory for storm-control-cfg\n");
+		return -1;
+	}
+	cfg->storm_control_cfg.entries = entry_arr;
+
+	cJSON_ArrayForEach(iter, arr) {
+		struct plat_storm_control_entry *e = &entry_arr[i];
+
+		/* port (mandatory, Ethernet<N>) */
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "port");
+		str = cJSON_GetStringValue(obj);
+		if (!str || !str[0] ||
+		    proto_port_name_to_num(str, &fp_id) ||
+		    fp_id == PORT_ID_SELECT_ALL_PORTS ||
+		    strlen(str) >= PORT_MAX_NAME_LEN) {
+			UC_LOG_ERR("switch:storm-control:port: invalid '%s'\n",
+				   str ? str : "(null)");
+			goto err;
+		}
+		snprintf(e->port, sizeof(e->port), "%s", str);
+
+		/* type (mandatory: broadcast|unknown-unicast|unknown-multicast) */
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "type");
+		str = cJSON_GetStringValue(obj);
+		if (!str || cfg_switch_storm_control_type_check(str)) {
+			UC_LOG_ERR("switch:storm-control:type: invalid '%s'\n",
+				   str ? str : "(null)");
+			goto err;
+		}
+		snprintf(e->type, sizeof(e->type), "%s", str);
+
+		/* kbps (mandatory, 0..100000000) */
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "kbps");
+		if (!cJSON_IsNumber(obj)) {
+			UC_LOG_ERR("switch:storm-control:kbps: invalid\n");
+			goto err;
+		}
+		kbps = cJSON_GetNumberValue(obj);
+		if (kbps < 0 || kbps > 100000000) {
+			UC_LOG_ERR("switch:storm-control:kbps: out of range "
+				   "(0..100000000)\n");
+			goto err;
+		}
+		e->kbps = (uint64_t)kbps;
+
+		/* duplicate (port, type) would overwrite the same CONFIG_DB key */
+		for (size_t j = 0; j < i; ++j) {
+			if (!strcmp(entry_arr[j].port, e->port) &&
+			    !strcmp(entry_arr[j].type, e->type)) {
+				UC_LOG_ERR("switch:storm-control: duplicate "
+					   "(port %s, type %s) detected\n",
+					   e->port, e->type);
+				goto err;
+			}
+		}
+		i++;
+	}
+
+	cfg->storm_control_cfg.entries_num = entries_num;
+	return 0;
+err:
+	free(cfg->storm_control_cfg.entries);
+	cfg->storm_control_cfg.entries = NULL;
+	return -1;
+}
+
 static int cfg_switch_parse(cJSON *root, struct plat_cfg *cfg)
 {
 	cJSON *sw, *obj, *iter, *arr, *port_isolation;
@@ -2210,6 +2321,11 @@ static int cfg_switch_parse(cJSON *root, struct plat_cfg *cfg)
 
 	if (cfg_switch_port_mirror_parse(sw, cfg)) {
 		UC_LOG_ERR("port-mirror config parse failed\n");
+		return -1;
+	}
+
+	if (cfg_switch_storm_control_parse(sw, cfg)) {
+		UC_LOG_ERR("storm-control config parse failed\n");
 		return -1;
 	}
 

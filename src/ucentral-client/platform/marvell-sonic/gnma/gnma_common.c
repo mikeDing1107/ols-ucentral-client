@@ -2201,6 +2201,73 @@ err_root_alloc:
 	return ret;
 }
 
+int gnma_storm_control_remove(struct gnma_change *c, const char *ifname,
+			      const char *storm_type)
+{
+	char *path;
+	int ret;
+
+	ret = asprintf(&path,
+		"/sonic-storm-control:sonic-storm-control/PORT_STORM_CONTROL/"
+		"PORT_STORM_CONTROL_LIST[ifname=%s][storm_type=%s]",
+		ifname, storm_type);
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	ret = gnmi_setrq_add_delete((struct gnmi_setrq *)c, path);
+	free(path);
+	return ret ? GNMA_ERR_COMMON : GNMA_OK;
+}
+
+int gnma_storm_control_set(struct gnma_change *c,
+			   const struct gnma_storm_control *s)
+{
+	char *path;
+	cJSON *root, *arr, *val;
+	int ret = GNMA_ERR_COMMON;
+
+	ret = asprintf(&path,
+		"/sonic-storm-control:sonic-storm-control/PORT_STORM_CONTROL/"
+		"PORT_STORM_CONTROL_LIST");
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	root = cJSON_CreateObject();
+	if (!root)
+		goto err_root_alloc;
+
+	arr = cJSON_AddArrayToObject(root,
+		"sonic-storm-control:PORT_STORM_CONTROL_LIST");
+	if (!arr)
+		goto err_json;
+
+	val = cJSON_CreateObject();
+	if (!val)
+		goto err_json;
+	if (!cJSON_AddItemToArray(arr, val)) {
+		cJSON_Delete(val);
+		goto err_json;
+	}
+
+	if (!cJSON_AddStringToObject(val, "ifname", s->ifname))
+		goto err_json;
+	if (!cJSON_AddStringToObject(val, "storm_type", s->storm_type))
+		goto err_json;
+	if (!cJSON_AddNumberToObject(val, "kbps", (double)s->kbps))
+		goto err_json;
+
+	ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
+	if (ret)
+		goto err_json;
+
+	ret = GNMA_OK;
+err_json:
+	cJSON_Delete(root);
+err_root_alloc:
+	free(path);
+	return ret;
+}
+
 int gnma_vlan_create(struct gnma_change *c, uint16_t vid) /* TODO: ret oid */
 {
 	char vlan_name[32];

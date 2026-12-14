@@ -5010,6 +5010,136 @@ out:
 	return ret ? -1 : 0;
 }
 
+#define STORM_APPLIED_STATE_PATH "/var/lib/ucentral/storm_control_applied"
+#define STORM_APPLIED_KEY_MAX_LEN \
+	(PORT_MAX_NAME_LEN + 1 + PLAT_STORM_CONTROL_TYPE_STR_MAX_LEN)
+
+static int plat_storm_applied_load(char applied[][STORM_APPLIED_KEY_MAX_LEN],
+				   size_t *count)
+{
+	FILE *fp;
+	char buf[STORM_APPLIED_KEY_MAX_LEN];
+	size_t n = 0;
+
+	fp = fopen(STORM_APPLIED_STATE_PATH, "r");
+	if (!fp)
+		return 0; /* no prior state */
+
+	while (n < PLAT_MAX_STORM_CONTROL_ENTRIES &&
+	       fgets(buf, sizeof(buf), fp)) {
+		buf[strcspn(buf, "\n")] = 0;
+		if (buf[0])
+			snprintf(applied[n++], STORM_APPLIED_KEY_MAX_LEN,
+				 "%s", buf);
+	}
+	fclose(fp);
+	*count = n;
+	return 0;
+}
+
+static void plat_storm_applied_save(struct plat_cfg *cfg)
+{
+	FILE *fp;
+	size_t i;
+
+	fp = fopen(STORM_APPLIED_STATE_PATH, "w");
+	if (!fp) {
+		UC_LOG_ERR("cannot save storm control applied state");
+		return;
+	}
+	for (i = 0; i < cfg->storm_control_cfg.entries_num; ++i)
+		fprintf(fp, "%s|%s\n",
+			cfg->storm_control_cfg.entries[i].port,
+			cfg->storm_control_cfg.entries[i].type);
+	fclose(fp);
+}
+
+static int config_storm_control_apply(struct plat_cfg *cfg)
+{
+	struct gnma_change *c;
+	struct gnma_storm_control gs;
+	char applied[PLAT_MAX_STORM_CONTROL_ENTRIES]
+		     [STORM_APPLIED_KEY_MAX_LEN];
+	size_t applied_cnt = 0, i, j;
+	int ret = 0;
+	bool found;
+
+	/* Reconciliation via tracked applied entries (the translib generic GET
+	 * returns no data for sonic-storm-control, so CONFIG_DB cannot be
+	 * enumerated): remove entries applied before but no longer desired
+	 * (gNMI delete, same translib route as VLAN), then batch-set the
+	 * desired entries in one gNMI Set. */
+	plat_storm_applied_load(applied, &applied_cnt);
+
+	if (!(c = gnma_change_create())) {
+		UC_LOG_ERR("gnma_change_create failed");
+		return -1;
+	}
+
+	for (i = 0; i < applied_cnt; ++i) {
+		char key[STORM_APPLIED_KEY_MAX_LEN];
+
+		found = false;
+		for (j = 0; j < cfg->storm_control_cfg.entries_num; ++j) {
+			snprintf(key, sizeof(key), "%s|%s",
+				 cfg->storm_control_cfg.entries[j].port,
+				 cfg->storm_control_cfg.entries[j].type);
+			if (!strcmp(applied[i], key)) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			char *sep = strchr(applied[i], '|');
+
+			if (!sep) {
+				UC_LOG_ERR("invalid tracked storm control key "
+					   "'%s'", applied[i]);
+				continue;
+			}
+			*sep = 0;
+			UC_LOG_DBG("removing stale storm control %s|%s",
+				   applied[i], sep + 1);
+			if (gnma_storm_control_remove(c, applied[i],
+						      sep + 1)) {
+				UC_LOG_ERR("gnma_storm_control_remove failed "
+					   "for %s|%s", applied[i], sep + 1);
+				*sep = '|';
+				ret = -1;
+				goto out;
+			}
+			*sep = '|';
+		}
+	}
+
+	for (i = 0; i < cfg->storm_control_cfg.entries_num; ++i) {
+		const struct plat_storm_control_entry *pe =
+			&cfg->storm_control_cfg.entries[i];
+
+		memset(&gs, 0, sizeof(gs));
+		snprintf(gs.ifname, sizeof(gs.ifname), "%s", pe->port);
+		snprintf(gs.storm_type, sizeof(gs.storm_type), "%s", pe->type);
+		gs.kbps = pe->kbps;
+
+		if (gnma_storm_control_set(c, &gs)) {
+			UC_LOG_ERR("gnma_storm_control_set failed for '%s|%s'",
+				   pe->port, pe->type);
+			ret = -1;
+			goto out;
+		}
+	}
+
+	if ((ret = gnma_change_exec(c))) {
+		UC_LOG_ERR("gnma_change_exec failed");
+	} else {
+		plat_storm_applied_save(cfg);
+	}
+
+out:
+	gnma_change_destory(c);
+	return ret ? -1 : 0;
+}
+
 int plat_config_apply(struct plat_cfg *cfg, uint32_t id)
 {
 	int ret;
@@ -5037,6 +5167,10 @@ int plat_config_apply(struct plat_cfg *cfg, uint32_t id)
 	ret = config_stp_apply(cfg);
 
 	ret = config_port_mirror_apply(cfg);
+	if (ret)
+		return -1;
+
+	ret = config_storm_control_apply(cfg);
 	if (ret)
 		return -1;
 

@@ -1477,6 +1477,40 @@
                         }
                     }
                 },
+                "storm-control": {
+                    "description": "Storm control rate limit for broadcast, unknown-unicast and unknown-multicast (BUM) traffic per Ethernet port.",
+                    "type": "array",
+                    "maxItems": 300,
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "port",
+                            "type",
+                            "kbps"
+                        ],
+                        "properties": {
+                            "port": {
+                                "description": "Ethernet interface name, e.g. Ethernet2.",
+                                "type": "string"
+                            },
+                            "type": {
+                                "description": "Traffic type to rate-limit: broadcast, unknown-unicast or unknown-multicast.",
+                                "type": "string",
+                                "enum": [
+                                    "broadcast",
+                                    "unknown-unicast",
+                                    "unknown-multicast"
+                                ]
+                            },
+                            "kbps": {
+                                "description": "Rate limit in kbps (0-100000000).",
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100000000
+                            }
+                        }
+                    }
+                },
                 "loop-detection": {
                     "description": "Enable loop detection on the L2 switches/bridge.",
                     "type": "object",

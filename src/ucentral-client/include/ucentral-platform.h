@@ -491,6 +491,24 @@ struct plat_port_mirror_cfg {
 	size_t sessions_num;
 };
 
+/* Storm control (broadcast / unknown-unicast / unknown-multicast) */
+#define PLAT_STORM_CONTROL_TYPE_STR_MAX_LEN (32)
+/* Max storm control entries supported by the platform: one entry per
+ * port & type, up to 3 types (broadcast, unknown-unicast,
+ * unknown-multicast) per Ethernet port (100 ports x 3 = 300). */
+#define PLAT_MAX_STORM_CONTROL_ENTRIES (300)
+
+struct plat_storm_control_entry {
+	char port[PORT_MAX_NAME_LEN];
+	char type[PLAT_STORM_CONTROL_TYPE_STR_MAX_LEN];
+	uint64_t kbps; /* kbps, 0..100000000 */
+};
+
+struct plat_storm_control_cfg {
+	struct plat_storm_control_entry *entries;
+	size_t entries_num;
+};
+
 struct plat_cfg {
 	struct plat_unit unit;
 	/* Alloc all ports, but access them only if bit is set. */
@@ -521,6 +539,7 @@ struct plat_cfg {
 	} ieee8021x;
 	struct plat_port_isolation_cfg port_isolation_cfg;
 	struct plat_port_mirror_cfg port_mirror_cfg;
+	struct plat_storm_control_cfg storm_control_cfg;
 };
 
 struct plat_learned_mac_addr {
