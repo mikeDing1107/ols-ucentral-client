@@ -2253,8 +2253,14 @@ int gnma_storm_control_set(struct gnma_change *c,
 		goto err_json;
 	if (!cJSON_AddStringToObject(val, "storm_type", s->storm_type))
 		goto err_json;
-	if (!cJSON_AddNumberToObject(val, "kbps", (double)s->kbps))
-		goto err_json;
+	{
+		char kbps_buf[32];
+
+		snprintf(kbps_buf, sizeof(kbps_buf), "%llu",
+			 (unsigned long long)s->kbps);
+		if (!cJSON_AddStringToObject(val, "kbps", kbps_buf))
+			goto err_json;
+	}
 
 	ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
 	if (ret)
