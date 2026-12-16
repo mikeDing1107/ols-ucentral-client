@@ -2287,18 +2287,47 @@ static int cfg_switch_parse(cJSON *root, struct plat_cfg *cfg)
 
 		obj = cJSON_GetObjectItemCaseSensitive(iter, "priority");
 		prio = !obj ? cfg->stp_instances[id].priority : cJSON_GetNumberValue(obj);
+		if (prio < 0 || prio > 61440 || prio % 4096) {
+			UC_LOG_ERR("STP instance %d: invalid priority %d "
+				   "(0..61440, multiple of 4096)", id, prio);
+			return -1;
+		}
 
 		obj = cJSON_GetObjectItemCaseSensitive(iter, "forward_delay");
 		fwd = !obj ? cfg->stp_instances[id].forward_delay : cJSON_GetNumberValue(obj);
+		if (fwd < 4 || fwd > 30) {
+			UC_LOG_ERR("STP instance %d: invalid forward_delay %d "
+				   "(4..30)", id, fwd);
+			return -1;
+		}
 
 		obj = cJSON_GetObjectItemCaseSensitive(iter, "hello_time");
 		hello = !obj ? cfg->stp_instances[id].hello_time : cJSON_GetNumberValue(obj);
+		if (hello < 1 || hello > 10) {
+			UC_LOG_ERR("STP instance %d: invalid hello_time %d "
+				   "(1..10)", id, hello);
+			return -1;
+		}
 
 		obj = cJSON_GetObjectItemCaseSensitive(iter, "max_age");
 		age = !obj ? cfg->stp_instances[id].max_age : cJSON_GetNumberValue(obj);
+		if (age < 6 || age > 40) {
+			UC_LOG_ERR("STP instance %d: invalid max_age %d "
+				   "(6..40)", id, age);
+			return -1;
+		}
 
 		obj = cJSON_GetObjectItemCaseSensitive(iter, "enabled");
 		enabled = !obj ? cfg->stp_instances[id].enabled : cJSON_IsTrue(obj);
+
+		/* Match SONiC `config spanning-tree vlan` validation:
+		 * 2*(forward_delay-1) >= max_age >= 2*(hello_time+1) */
+		if (2 * (fwd - 1) < age || age < 2 * (hello + 1)) {
+			UC_LOG_ERR("STP instance %d: timers inconsistent "
+				   "(2*(fwd-1) >= max_age >= 2*(hello+1))",
+				   id);
+			return -1;
+		}
 
 		if (BITMAP_TEST_BIT(instances_parsed, id)) {
 			UC_LOG_ERR("STP instance %d: duplicate config occured", id);

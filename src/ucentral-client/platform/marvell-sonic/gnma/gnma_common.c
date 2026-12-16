@@ -4750,24 +4750,34 @@ int gnma_stp_mode_set(gnma_stp_mode_t mode, struct gnma_stp_attr *attr)
 		goto out;
 	}
 
+	/* STP_LIST leaves (sonic-spanning-tree.yang): keyleaf, mode,
+	 * rootguard_timeout, bpdu_filter, forward_delay, hello_time,
+	 * max_age, priority.  Values default like the `config
+	 * spanning-tree` CLI (forward_delay 15 / hello_time 2 /
+	 * max_age 20 / priority 32768 / rootguard_timeout 30).
+	 * portfast/loop_guard are not STP_LIST leaves (port-level only),
+	 * sending them would fail CVL - so they are omitted. */
 	ret = 1;
-	ret &= !!cJSON_AddNumberToObject(obj, "priority", attr->priority);
 	ret &= !!cJSON_AddStringToObject(obj, "keyleaf", "GLOBAL");
 	ret &= !!cJSON_AddBoolToObject(obj, "bpdu_filter", false);
+	ret &= !!cJSON_AddNumberToObject(obj, "priority",
+					 attr->priority ? attr->priority : 32768);
+	ret &= !!cJSON_AddNumberToObject(obj, "forward_delay",
+					 attr->forward_delay ? attr->forward_delay : 15);
+	ret &= !!cJSON_AddNumberToObject(obj, "hello_time",
+					 attr->hello_time ? attr->hello_time : 2);
+	ret &= !!cJSON_AddNumberToObject(obj, "max_age",
+					 attr->max_age ? attr->max_age : 20);
+	ret &= !!cJSON_AddNumberToObject(obj, "rootguard_timeout", 30);
 	switch (mode) {
 	case GNMA_STP_MODE_PVST:
 		ret &= !!cJSON_AddStringToObject(obj, "mode", "pvst");
-		ret &= !!cJSON_AddBoolToObject(obj, "portfast", false);
-		ret &= !!cJSON_AddNumberToObject(obj, "rootguard_timeout", 30);
 		break;
 	case GNMA_STP_MODE_RPVST:
 		ret &= !!cJSON_AddStringToObject(obj, "mode", "rpvst");
-		ret &= !!cJSON_AddBoolToObject(obj, "loop_guard", false);
-		ret &= !!cJSON_AddNumberToObject(obj, "rootguard_timeout", 30);
 		break;
 	case GNMA_STP_MODE_MST:
-		ret &= !!cJSON_AddStringToObject(obj, "mode", "mst");
-		ret &= !!cJSON_AddBoolToObject(obj, "loop_guard", false);
+		ret &= !!cJSON_AddStringToObject(obj, "mode", "mstp");
 		break;
 	default:
 		goto out;

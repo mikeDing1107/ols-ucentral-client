@@ -4211,92 +4211,180 @@ err:
 	return err;
 }
 
+#define STP_APPLIED_STATE_PATH "/var/lib/ucentral/stp_applied"
+
+static int plat_stp_applied_load(uint16_t *vlans, size_t *count)
+{
+	FILE *fp;
+	char buf[16];
+	size_t n = 0;
+	int vid;
+
+	fp = fopen(STP_APPLIED_STATE_PATH, "r");
+	if (!fp)
+		return 0; /* no prior state */
+
+	while (n < MAX_VLANS && fgets(buf, sizeof(buf), fp)) {
+		buf[strcspn(buf, "\n")] = 0;
+		if (!buf[0])
+			continue;
+		if (sscanf(buf, "%d", &vid) != 1 || vid < FIRST_VLAN ||
+		    vid >= MAX_VLANS)
+			continue;
+		vlans[n++] = (uint16_t)vid;
+	}
+	fclose(fp);
+	*count = n;
+	return 0;
+}
+
+static void plat_stp_applied_save(struct plat_cfg *cfg,
+				  gnma_stp_mode_t mode)
+{
+	FILE *fp;
+	int i;
+
+	if (mode == GNMA_STP_MODE_NONE) {
+		unlink(STP_APPLIED_STATE_PATH);
+		return;
+	}
+
+	fp = fopen(STP_APPLIED_STATE_PATH, "w");
+	if (!fp) {
+		UC_LOG_ERR("cannot save STP applied state");
+		return;
+	}
+	/* Save even when empty: the file's existence tells config_stp_apply
+	 * (across reboots) that STP was applied before. */
+	for (i = FIRST_VLAN; i < MAX_VLANS; i++) {
+		if (BITMAP_TEST_BIT(cfg->vlans_to_cfg, i) &&
+		    cfg->stp_instances[i].enabled)
+			fprintf(fp, "%d\n", i);
+	}
+	fclose(fp);
+}
+
 static int config_stp_apply(struct plat_cfg *cfg)
 {
 	struct gnma_stp_attr attr;
-	int ret, i;
+	gnma_stp_mode_t mode;
+	uint16_t applied[MAX_VLANS];
+	size_t applied_cnt = 0, i;
+	bool had_stp;
+	int ret;
 
 	switch (cfg->stp_mode) {
+	case PLAT_STP_MODE_PVST:
+		mode = GNMA_STP_MODE_PVST;
+		break;
+	case PLAT_STP_MODE_RPVST:
+		mode = GNMA_STP_MODE_RPVST;
+		break;
 	case PLAT_STP_MODE_NONE:
-		if (plat_state.stp_mode == GNMA_STP_MODE_NONE)
-			break;
+		mode = GNMA_STP_MODE_NONE;
+		break;
+	default:
+		UC_LOG_ERR("Unsupported STP mode %d on this platform.\n",
+			   cfg->stp_mode);
+		return -1;
+	}
 
-		/* This will clear all per port/vlan stp entries */
-		ret = gnma_stp_mode_set(GNMA_STP_MODE_NONE, NULL);
-		if (ret) {
-			UC_LOG_ERR("Failed to disable STP.\n");
-			return ret;
+	plat_stp_applied_load(applied, &applied_cnt);
+
+	/* Global STP mode (STP_LIST keyleaf=GLOBAL). */
+	if (mode == GNMA_STP_MODE_NONE) {
+		/* Delete the global entry; idempotent and also covers
+		 * leftover state across reboots (tracked-state file). */
+		had_stp = plat_state.stp_mode != GNMA_STP_MODE_NONE ||
+			  access(STP_APPLIED_STATE_PATH, F_OK) == 0;
+		if (had_stp) {
+			ret = gnma_stp_mode_set(GNMA_STP_MODE_NONE, NULL);
+			if (ret) {
+				UC_LOG_ERR("Failed to disable STP.\n");
+				return ret;
+			}
 		}
 
 		plat_state.stp_mode = GNMA_STP_MODE_NONE;
-		memset(&plat_state.stp_vlan_attr[0], 0, sizeof(plat_state.stp_vlan_attr));
-		break;
-	case PLAT_STP_MODE_RPVST:
-		/* Config mode */
+		memset(&plat_state.stp_mode_attr, 0,
+		       sizeof(plat_state.stp_mode_attr));
+	} else if (plat_state.stp_mode != mode ||
+		   plat_state.stp_mode_attr.priority != 32768 ||
+		   !plat_state.stp_mode_attr.enabled) {
 		memset(&attr, 0, sizeof(attr));
-		if (plat_state.stp_mode != GNMA_STP_MODE_RPVST ||
-		    !gnma_stp_attr_cmp(&attr, &plat_state.stp_mode_attr)) {
-			ret = gnma_stp_mode_set(GNMA_STP_MODE_RPVST, &attr);
-			if (ret) {
-				UC_LOG_ERR("Failed to set STP mode.\n");
-				return ret;
-			}
+		attr.enabled = true;
+		attr.priority = 32768;
+		attr.forward_delay = 15;
+		attr.hello_time = 2;
+		attr.max_age = 20;
 
-			/* Once mode enabled - create entries for all ports */
-			ret = config_stp_apply_ports_enable_all();
-			if (ret) {
-				UC_LOG_ERR("Failed to set STP on ports.\n");
-				return ret;
-			}
-
-			plat_state.stp_mode = GNMA_STP_MODE_RPVST;
-			plat_state.stp_mode_attr = attr;
+		ret = gnma_stp_mode_set(mode, &attr);
+		if (ret) {
+			UC_LOG_ERR("Failed to set STP mode.\n");
+			return ret;
 		}
 
-		/* Config vlans */
+		/* Once mode enabled - create entries for all ports */
+		ret = config_stp_apply_ports_enable_all();
+		if (ret) {
+			UC_LOG_ERR("Failed to set STP on ports.\n");
+			return ret;
+		}
+
+		plat_state.stp_mode = mode;
+		plat_state.stp_mode_attr = attr;
+	}
+
+	/* Reconcile per-vlan entries: disable instances applied before
+	 * (tracked-state file) but no longer desired. */
+	for (i = 0; i < applied_cnt; i++) {
+		uint16_t vid = applied[i];
+		bool keep;
+
+		keep = mode != GNMA_STP_MODE_NONE &&
+		       BITMAP_TEST_BIT(cfg->vlans_to_cfg, vid) &&
+		       cfg->stp_instances[vid].enabled;
+		if (keep)
+			continue;
+
 		memset(&attr, 0, sizeof(attr));
+		attr.enabled = false;
+		ret = gnma_stp_vid_set(vid, &attr);
+		if (ret)
+			UC_LOG_ERR("Failed to disable STP on stale vlan %u",
+				   vid);
+		plat_state.stp_vlan_attr[vid] = attr;
+	}
+
+	/* Set desired instances; only VLANs configured in the same config
+	 * are touched (STP_VLAN name is a leafref to VLAN). */
+	if (mode != GNMA_STP_MODE_NONE) {
 		for (i = FIRST_VLAN; i < MAX_VLANS; i++) {
-			attr.enabled = cfg->stp_instances[i].enabled;
+			memset(&attr, 0, sizeof(attr));
+			attr.enabled = BITMAP_TEST_BIT(cfg->vlans_to_cfg, i) &&
+				       cfg->stp_instances[i].enabled;
+			if (!attr.enabled)
+				continue;
 			attr.priority = cfg->stp_instances[i].priority;
 			attr.forward_delay = cfg->stp_instances[i].forward_delay;
 			attr.hello_time = cfg->stp_instances[i].hello_time;
 			attr.max_age = cfg->stp_instances[i].max_age;
 
-			if (!plat_state.stp_vlan_attr[i].enabled && !attr.enabled) {
+			if (gnma_stp_attr_cmp(&attr,
+					      &plat_state.stp_vlan_attr[i]))
 				continue;
-			}
-
-			if (gnma_stp_attr_cmp(&attr, &plat_state.stp_vlan_attr[i]))
-				continue;
-
-			UC_LOG_DBG(
-				"set vlan=%d attr.enabled=%d attr.priority=%d "
-				"attr.forward_delay=%d attr.hello_time=%d "
-				"attr.max_age=%d state.enabled=%d state.priority=%d "
-				"state.forward_delay=%d state.hello_time=%d "
-				"state.max_age=%d ",
-				i, attr.enabled, attr.priority, attr.forward_delay,
-				attr.hello_time, attr.max_age,
-				plat_state.stp_vlan_attr[i].enabled,
-				plat_state.stp_vlan_attr[i].priority,
-				plat_state.stp_vlan_attr[i].forward_delay,
-				plat_state.stp_vlan_attr[i].hello_time,
-				plat_state.stp_vlan_attr[i].max_age);
 
 			ret = gnma_stp_vid_set(i, &attr);
 			if (ret) {
-				UC_LOG_ERR("Failed to set STP on vlan");
+				UC_LOG_ERR("Failed to set STP on vlan %d", (int)i);
 				return ret;
 			}
 
 			plat_state.stp_vlan_attr[i] = attr;
 		}
-
-		break;
-	default:
-		UC_LOG_ERR("Unsupported STP mode.\n");
-		return -1;
 	}
+
+	plat_stp_applied_save(cfg, mode);
 
 	return 0;
 }
