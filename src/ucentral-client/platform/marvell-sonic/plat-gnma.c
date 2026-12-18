@@ -2239,9 +2239,73 @@ err:
 }*/
 
 /* NOTE: In case of error this function left partial config */
+static int plat_vlan_remove_refs(uint16_t vid,
+				 struct gnma_vlan_member_bmap *vlan_mbr)
+{
+	struct gnma_change *c = NULL;
+	struct gnma_port_key port_key;
+	size_t i;
+	bool has_member = false;
+	int ret;
+
+	/* VLAN_MEMBER (name leafref -> VLAN_LIST) must be removed before
+	 * the VLAN, otherwise CVL rejects the VLAN delete. */
+	BITMAP_FOR_EACH_BIT_SET(i, vlan_mbr->vlan[vid].port_member,
+				MAX_NUM_OF_PORTS)
+	{
+		has_member = true;
+		break;
+	}
+
+	if (has_member) {
+		if (!(c = gnma_change_create())) {
+			UC_LOG_ERR("gnma_change_create failed");
+			return -1;
+		}
+		BITMAP_FOR_EACH_BIT_SET(i, vlan_mbr->vlan[vid].port_member,
+					MAX_NUM_OF_PORTS)
+		{
+			PID_TO_NAME((uint16_t)i, port_key.name);
+			UC_LOG_DBG("Removing vlan <%u>: member <%s>\n",
+				   vid, port_key.name);
+			ret = gnma_vlan_member_remove(c, vid, &port_key);
+			if (ret) {
+				UC_LOG_DBG("gnma_vlan_member_remove fail");
+				gnma_change_destory(c);
+				return -1;
+			}
+		}
+		ret = gnma_change_exec(c);
+		gnma_change_destory(c);
+		if (ret) {
+			UC_LOG_DBG("remove vlan <%u> members fail", vid);
+			return -1;
+		}
+		BITMAP_CLEAR(vlan_mbr->vlan[vid].port_member,
+			     MAX_NUM_OF_PORTS);
+		BITMAP_CLEAR(vlan_mbr->vlan[vid].port_tagged,
+			     MAX_NUM_OF_PORTS);
+	}
+
+	/* VLAN_INTERFACE / VLAN_INTERFACE_IPPREFIX (leafref -> VLAN_LIST). */
+	if (gnma_vlan_interface_remove(vid)) {
+		UC_LOG_DBG("remove vlan <%u> interface fail", vid);
+		return -1;
+	}
+
+	/* STP_VLAN / STP_VLAN_PORT (leafref -> VLAN_LIST). */
+	if (gnma_stp_vlan_remove(vid)) {
+		UC_LOG_DBG("remove vlan <%u> stp fail", vid);
+		return -1;
+	}
+
+	return 0;
+}
+
 int plat_vlan_list_set(BITMAP_DECLARE(vlans_to_cfg, GNMA_MAX_VLANS))
 {
 	BITMAP_DECLARE(vlans, GNMA_MAX_VLANS);
+	struct gnma_vlan_member_bmap *vlan_mbr = NULL;
 	uint16_t vid;
 	size_t i;
 	struct plat_ipv4 ipv4 = {.exist = false};
@@ -2252,6 +2316,17 @@ int plat_vlan_list_set(BITMAP_DECLARE(vlans_to_cfg, GNMA_MAX_VLANS))
 	if (ret)
 	{
 		UC_LOG_DBG("get vlan list fail");
+		goto err;
+	}
+
+	if (!(vlan_mbr = calloc(1, sizeof *vlan_mbr))) {
+		UC_LOG_ERR("ENOMEM");
+		ret = -1;
+		goto err;
+	}
+	ret = gnma_vlan_member_bmap_get(vlan_mbr);
+	if (ret) {
+		UC_LOG_DBG("gnma_vlan_member_bmap_get fail");
 		goto err;
 	}
 
@@ -2267,6 +2342,15 @@ int plat_vlan_list_set(BITMAP_DECLARE(vlans_to_cfg, GNMA_MAX_VLANS))
 		UC_LOG_DBG("Removing vid <%" PRIu16
 			   "> (not in cfg, present on system)\n",
 			   vid);
+
+		/* Detach every CONFIG_DB entry that refers to this VLAN
+		 * (VLAN_MEMBER, VLAN_INTERFACE, STP_VLAN): CVL refuses to
+		 * delete a VLAN that is still referenced. */
+		ret = plat_vlan_remove_refs(vid, vlan_mbr);
+		if (ret) {
+			UC_LOG_DBG("vlan refs remove fail");
+			goto err;
+		}
 
 		/* TODO should it be part of gnma vlan_del ? */
 		/* Let it fail,
@@ -2290,6 +2374,7 @@ int plat_vlan_list_set(BITMAP_DECLARE(vlans_to_cfg, GNMA_MAX_VLANS))
 	 * imlicity by plat_vlan_memberlist_set
 	 */
 err:
+	free(vlan_mbr);
 	return ret;
 }
 

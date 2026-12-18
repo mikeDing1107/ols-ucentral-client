@@ -2071,6 +2071,210 @@ err_path_alloc:
 	return ret;
 }
 
+
+/* Delete all VLAN_INTERFACE / VLAN_INTERFACE_IPPREFIX entries whose
+ * name references Vlan<vid> (leafrefs in sonic-vlan.yang).  Must run
+ * before deleting a stale VLAN: CVL rejects deleting a VLAN while any
+ * CONFIG_DB entry still refers to it. */
+static int gnma_vlan_ref_list_remove(const char *list_path,
+				     const char *arr_key,
+				     const char *del_path_fmt,
+				     const char *vlan_name,
+				     const char *extra_field)
+{
+	char *buf = NULL;
+	cJSON *root = NULL, *arr, *iter;
+	int ret = 0;
+
+	if (gnmi_jsoni_get_alloc(main_switch, list_path, &buf, 0,
+				 DEFAULT_TIMEOUT_US))
+		return 0; /* table empty/model unavailable: nothing to remove */
+
+	root = cJSON_Parse(buf);
+	ZFREE(buf);
+	if (!root)
+		return 0;
+
+	arr = cJSON_GetObjectItemCaseSensitive(root, arr_key);
+	if (!arr || !cJSON_IsArray(arr))
+		goto out;
+
+	cJSON_ArrayForEach(iter, arr) {
+		const char *name = cJSON_GetStringValue(
+			cJSON_GetObjectItemCaseSensitive(iter, "name"));
+		const char *extra = NULL;
+		char *path;
+
+		if (!name || strcmp(name, vlan_name))
+			continue;
+		if (extra_field) {
+			extra = cJSON_GetStringValue(
+				cJSON_GetObjectItemCaseSensitive(iter,
+								 extra_field));
+			if (!extra)
+				continue;
+		}
+
+		path = NULL;
+		if (extra_field) {
+			if (asprintf(&path, del_path_fmt, vlan_name,
+				     extra) == -1)
+				path = NULL;
+		} else {
+			if (asprintf(&path, del_path_fmt, vlan_name) == -1)
+				path = NULL;
+		}
+		if (!path) {
+			ret = GNMA_ERR_COMMON;
+			break;
+		}
+		if (gnmi_jsoni_del(main_switch, path, DEFAULT_TIMEOUT_US))
+			ret = GNMA_ERR_COMMON;
+		free(path);
+		if (ret)
+			break;
+	}
+out:
+	cJSON_Delete(root);
+	return ret;
+}
+
+int gnma_vlan_interface_remove(uint16_t vid)
+{
+	char vlan_name[32];
+	int ret;
+
+	snprintf(vlan_name, sizeof(vlan_name), "Vlan%u", vid);
+
+	/* IP prefixes first, then the VLAN_INTERFACE entry itself. */
+	ret = gnma_vlan_ref_list_remove(
+		"/sonic-vlan:sonic-vlan/VLAN_INTERFACE/VLAN_INTERFACE_IPPREFIX_LIST",
+		"sonic-vlan:VLAN_INTERFACE_IPPREFIX_LIST",
+		"/sonic-vlan:sonic-vlan/VLAN_INTERFACE/VLAN_INTERFACE_IPPREFIX_LIST[name=%s][ip-prefix=%s]",
+		vlan_name, "ip-prefix");
+	if (ret)
+		return ret;
+
+	return gnma_vlan_ref_list_remove(
+		"/sonic-vlan:sonic-vlan/VLAN_INTERFACE/VLAN_INTERFACE_LIST",
+		"sonic-vlan:VLAN_INTERFACE_LIST",
+		"/sonic-vlan:sonic-vlan/VLAN_INTERFACE/VLAN_INTERFACE_LIST[name=%s]",
+		vlan_name, NULL);
+}
+
+/* Delete STP_VLAN_PORT entries whose vlan-name references Vlan<vid>
+ * (sonic-spanning-tree.yang). */
+static int gnma_stp_vlan_ports_remove(uint16_t vid)
+{
+	char vlan_name[32];
+	char *buf = NULL;
+	cJSON *root = NULL, *arr, *iter;
+	int ret = 0;
+
+	snprintf(vlan_name, sizeof(vlan_name), "Vlan%u", vid);
+
+	if (gnmi_jsoni_get_alloc(
+		    main_switch,
+		    "/sonic-spanning-tree:sonic-spanning-tree/STP_VLAN_PORT/STP_VLAN_PORT_LIST",
+		    &buf, 0, DEFAULT_TIMEOUT_US))
+		return 0;
+
+	root = cJSON_Parse(buf);
+	ZFREE(buf);
+	if (!root)
+		return 0;
+
+	arr = cJSON_GetObjectItemCaseSensitive(
+		root, "sonic-spanning-tree:STP_VLAN_PORT_LIST");
+	if (!arr || !cJSON_IsArray(arr))
+		goto out;
+
+	cJSON_ArrayForEach(iter, arr) {
+		const char *name = cJSON_GetStringValue(
+			cJSON_GetObjectItemCaseSensitive(iter, "vlan-name"));
+		const char *ifname = cJSON_GetStringValue(
+			cJSON_GetObjectItemCaseSensitive(iter, "ifname"));
+		char *path;
+
+		if (!name || !ifname || strcmp(name, vlan_name))
+			continue;
+		if (asprintf(&path,
+			     "/sonic-spanning-tree:sonic-spanning-tree/STP_VLAN_PORT/STP_VLAN_PORT_LIST[vlan-name=%s][ifname=%s]",
+			     vlan_name, ifname) == -1) {
+			ret = GNMA_ERR_COMMON;
+			break;
+		}
+		if (gnmi_jsoni_del(main_switch, path, DEFAULT_TIMEOUT_US))
+			ret = GNMA_ERR_COMMON;
+		free(path);
+		if (ret)
+			break;
+	}
+out:
+	cJSON_Delete(root);
+	return ret;
+}
+
+/* Delete STP_VLAN|Vlan<vid> together with its STP_VLAN_PORT children.
+ * STP_VLAN name is a leafref to VLAN_LIST, so it has to be removed
+ * before the VLAN.  The entry is only deleted when it exists (CVL
+ * rejects deleting a non-existing key). */
+int gnma_stp_vlan_remove(uint16_t vid)
+{
+	char vlan_name[32];
+	char *buf = NULL;
+	cJSON *root = NULL, *arr, *iter;
+	bool found = false;
+	int ret = 0;
+
+	snprintf(vlan_name, sizeof(vlan_name), "Vlan%u", vid);
+
+	ret = gnma_stp_vlan_ports_remove(vid);
+	if (ret)
+		return ret;
+
+	if (gnmi_jsoni_get_alloc(
+		    main_switch,
+		    "/sonic-spanning-tree:sonic-spanning-tree/STP_VLAN/STP_VLAN_LIST",
+		    &buf, 0, DEFAULT_TIMEOUT_US))
+		return 0;
+
+	root = cJSON_Parse(buf);
+	ZFREE(buf);
+	if (!root)
+		return 0;
+
+	arr = cJSON_GetObjectItemCaseSensitive(root,
+			"sonic-spanning-tree:STP_VLAN_LIST");
+	if (!arr || !cJSON_IsArray(arr))
+		goto out;
+
+	cJSON_ArrayForEach(iter, arr) {
+		const char *name = cJSON_GetStringValue(
+			cJSON_GetObjectItemCaseSensitive(iter, "name"));
+		if (!name || strcmp(name, vlan_name))
+			continue;
+		found = true;
+		break;
+	}
+
+	if (found) {
+		char *path = NULL;
+		if (asprintf(&path,
+			     "/sonic-spanning-tree:sonic-spanning-tree/STP_VLAN/STP_VLAN_LIST[name=%s]",
+			     vlan_name) == -1) {
+			ret = GNMA_ERR_COMMON;
+			goto out;
+		}
+		if (gnmi_jsoni_del(main_switch, path, DEFAULT_TIMEOUT_US))
+			ret = GNMA_ERR_COMMON;
+		free(path);
+	}
+out:
+	cJSON_Delete(root);
+	return ret;
+}
+
 int gnma_vlan_remove(uint16_t vid) /* TODO: ret oid */
 {
 	char vlan_name[32];
@@ -5115,8 +5319,11 @@ out:
 
 static int gnma_stp_vid_disable(uint16_t vid)
 {
-	gnma_stp_vids_set(1, &vid, false);
-	return 0;
+	/* Remove STP_VLAN (+ STP_VLAN_PORT) instead of writing
+	 * enabled=false: leaving the key keeps a leafref to the VLAN and
+	 * blocks VLAN deletion, and it would also reference a VLAN that no
+	 * longer exists after a VLAN switch. */
+	return gnma_stp_vlan_remove(vid);
 }
 
 int gnma_stp_vid_set(uint16_t vid, struct gnma_stp_attr *attr)

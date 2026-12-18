@@ -386,6 +386,7 @@ int gnma_poe_port_state_get(struct gnma_port_key *port_key, char *buf,
 			    size_t buf_size);
 int gnma_vlan_create(struct gnma_change *c, uint16_t vid);
 int gnma_vlan_remove(uint16_t vid);
+int gnma_vlan_interface_remove(uint16_t vid);
 int gnma_vlan_member_ip_remove(struct gnma_port_key *port_key);
 int gnma_vlan_member_create(struct gnma_change *, uint16_t vid,
 			    struct gnma_port_key *port_key, bool tagged);
@@ -521,6 +522,7 @@ int gnma_stp_vids_set(uint32_t list_size, uint16_t *vid_list, bool enable);
 int gnma_stp_vids_set_all(bool enable);
 int gnma_stp_vid_set(uint16_t vid, struct gnma_stp_attr *attr);
 int gnma_stp_vid_bulk_get(struct gnma_stp_attr *list, ssize_t size);
+int gnma_stp_vlan_remove(uint16_t vid);
 
 int gnma_ieee8021x_system_auth_control_set(bool is_enabled);
 int gnma_ieee8021x_system_auth_control_get(bool *is_enabled);
