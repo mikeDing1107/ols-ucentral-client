@@ -439,6 +439,26 @@ struct gnma_storm_control {
 	uint64_t kbps;
 };
 
+
+#define GNMA_LAG_NAME_MAX_LEN (32)
+#define GNMA_MAX_LAG_MEMBERS (8)
+
+struct gnma_portchannel {
+	char name[GNMA_LAG_NAME_MAX_LEN];
+	uint16_t min_links;   /* 0 = unset */
+	bool fast_rate;
+	bool fallback;
+	bool min_links_set;
+};
+
+int gnma_portchannel_remove(struct gnma_change *c, const char *name);
+int gnma_portchannel_set(struct gnma_change *c,
+			 const struct gnma_portchannel *pc);
+int gnma_portchannel_member_remove(struct gnma_change *c,
+				   const char *name, const char *port);
+int gnma_portchannel_member_set(struct gnma_change *c,
+				const char *name, const char *port);
+
 int gnma_storm_control_remove(struct gnma_change *c, const char *ifname,
 			      const char *storm_type);
 int gnma_storm_control_set(struct gnma_change *c,

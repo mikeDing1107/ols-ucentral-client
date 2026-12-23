@@ -2405,6 +2405,151 @@ err_root_alloc:
 	return ret;
 }
 
+int gnma_portchannel_remove(struct gnma_change *c, const char *name)
+{
+	char *path;
+	int ret;
+
+	ret = asprintf(&path,
+		"/sonic-portchannel:sonic-portchannel/PORTCHANNEL/"
+		"PORTCHANNEL_LIST[name=%s]",
+		name);
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	ret = gnmi_setrq_add_delete((struct gnmi_setrq *)c, path);
+	free(path);
+	return ret ? GNMA_ERR_COMMON : GNMA_OK;
+}
+
+int gnma_portchannel_set(struct gnma_change *c,
+			 const struct gnma_portchannel *pc)
+{
+	char *path;
+	cJSON *root, *arr, *val;
+	int ret = GNMA_ERR_COMMON;
+
+	ret = asprintf(&path,
+		"/sonic-portchannel:sonic-portchannel/PORTCHANNEL/"
+		"PORTCHANNEL_LIST");
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	root = cJSON_CreateObject();
+	if (!root)
+		goto err_root_alloc;
+
+	arr = cJSON_AddArrayToObject(root,
+		"sonic-portchannel:PORTCHANNEL_LIST");
+	if (!arr)
+		goto err_json;
+
+	val = cJSON_CreateObject();
+	if (!val)
+		goto err_json;
+	if (!cJSON_AddItemToArray(arr, val)) {
+		cJSON_Delete(val);
+		goto err_json;
+	}
+
+	if (!cJSON_AddStringToObject(val, "name", pc->name))
+		goto err_json;
+	/* admin_status is mandatory in sonic-portchannel.yang */
+	if (!cJSON_AddStringToObject(val, "admin_status", "up"))
+		goto err_json;
+	/* lacp_key="auto" is required by teammgrd to enslave members;
+	 * without it generateLacpKey() returns 0 and members fail to attach */
+	if (!cJSON_AddStringToObject(val, "lacp_key", "auto"))
+		goto err_json;
+	if (pc->min_links_set) {
+		/* min_links is uint16 in sonic-portchannel.yang -> JSON number */
+		if (!cJSON_AddNumberToObject(val, "min_links", pc->min_links))
+			goto err_json;
+	}
+	if (!cJSON_AddStringToObject(val, "fast_rate",
+			pc->fast_rate ? "true" : "false"))
+		goto err_json;
+	if (!cJSON_AddStringToObject(val, "fallback",
+			pc->fallback ? "true" : "false"))
+		goto err_json;
+
+	ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
+	if (ret)
+		goto err_json;
+
+	ret = GNMA_OK;
+err_json:
+	cJSON_Delete(root);
+err_root_alloc:
+	free(path);
+	return ret;
+}
+
+int gnma_portchannel_member_remove(struct gnma_change *c,
+				   const char *name, const char *port)
+{
+	char *path;
+	int ret;
+
+	ret = asprintf(&path,
+		"/sonic-portchannel:sonic-portchannel/PORTCHANNEL_MEMBER/"
+		"PORTCHANNEL_MEMBER_LIST[name=%s][port=%s]",
+		name, port);
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	ret = gnmi_setrq_add_delete((struct gnmi_setrq *)c, path);
+	free(path);
+	return ret ? GNMA_ERR_COMMON : GNMA_OK;
+}
+
+int gnma_portchannel_member_set(struct gnma_change *c,
+				const char *name, const char *port)
+{
+	char *path;
+	cJSON *root, *arr, *val;
+	int ret = GNMA_ERR_COMMON;
+
+	ret = asprintf(&path,
+		"/sonic-portchannel:sonic-portchannel/PORTCHANNEL_MEMBER/"
+		"PORTCHANNEL_MEMBER_LIST");
+	if (ret == -1)
+		return GNMA_ERR_COMMON;
+
+	root = cJSON_CreateObject();
+	if (!root)
+		goto err_root_alloc;
+
+	arr = cJSON_AddArrayToObject(root,
+		"sonic-portchannel:PORTCHANNEL_MEMBER_LIST");
+	if (!arr)
+		goto err_json;
+
+	val = cJSON_CreateObject();
+	if (!val)
+		goto err_json;
+	if (!cJSON_AddItemToArray(arr, val)) {
+		cJSON_Delete(val);
+		goto err_json;
+	}
+
+	if (!cJSON_AddStringToObject(val, "name", name))
+		goto err_json;
+	if (!cJSON_AddStringToObject(val, "port", port))
+		goto err_json;
+
+	ret = gnmi_setrq_add_object_update((struct gnmi_setrq *)c, path, root);
+	if (ret)
+		goto err_json;
+
+	ret = GNMA_OK;
+err_json:
+	cJSON_Delete(root);
+err_root_alloc:
+	free(path);
+	return ret;
+}
+
 int gnma_storm_control_remove(struct gnma_change *c, const char *ifname,
 			      const char *storm_type)
 {

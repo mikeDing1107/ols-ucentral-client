@@ -5237,6 +5237,7 @@ static int config_storm_control_apply(struct plat_cfg *cfg)
 	int ret = 0;
 	bool found;
 
+
 	/* Reconciliation via tracked applied entries (the translib generic GET
 	 * returns no data for sonic-storm-control, so CONFIG_DB cannot be
 	 * enumerated): remove entries applied before but no longer desired
@@ -5313,6 +5314,175 @@ out:
 	return ret ? -1 : 0;
 }
 
+#define LAG_APPLIED_STATE_PATH "/var/lib/ucentral/lag_applied"
+#define LAG_APPLIED_KEY_MAX_LEN \
+	(PLAT_LAG_NAME_MAX_LEN + 1 + PORT_MAX_NAME_LEN)
+
+static int plat_lag_applied_load(char applied[][LAG_APPLIED_KEY_MAX_LEN],
+				 size_t *count)
+{
+	FILE *fp;
+	char buf[LAG_APPLIED_KEY_MAX_LEN];
+	size_t n = 0;
+
+	fp = fopen(LAG_APPLIED_STATE_PATH, "r");
+	if (!fp)
+		return 0; /* no prior state */
+
+	while (n < PLAT_MAX_LAG_GROUPS * (PLAT_MAX_LAG_MEMBERS + 1) &&
+	       fgets(buf, sizeof(buf), fp)) {
+		buf[strcspn(buf, "\n")] = 0;
+		if (buf[0])
+			snprintf(applied[n++], LAG_APPLIED_KEY_MAX_LEN,
+				 "%s", buf);
+	}
+	fclose(fp);
+	*count = n;
+	return 0;
+}
+
+static void plat_lag_applied_save(struct plat_cfg *cfg)
+{
+	FILE *fp;
+	size_t i, j;
+
+	fp = fopen(LAG_APPLIED_STATE_PATH, "w");
+	if (!fp) {
+		UC_LOG_ERR("cannot save lag applied state");
+		return;
+	}
+	for (i = 0; i < cfg->lag_cfg.groups_num; ++i) {
+		const struct plat_lag_group *g = &cfg->lag_cfg.groups[i];
+
+		fprintf(fp, "%s\n", g->name);
+		for (j = 0; j < g->members_num; ++j)
+			fprintf(fp, "%s|%s\n", g->name,
+				g->members[j].port);
+	}
+	fclose(fp);
+}
+
+static int config_lag_apply(struct plat_cfg *cfg)
+{
+	struct gnma_change *c;
+	struct gnma_portchannel pc;
+	char applied[PLAT_MAX_LAG_GROUPS * (PLAT_MAX_LAG_MEMBERS + 1)]
+		    [LAG_APPLIED_KEY_MAX_LEN];
+	size_t applied_cnt = 0, i, j, k;
+	int ret = 0;
+	bool found;
+
+	/* Reconciliation via tracked applied entries (translib generic GET
+	 * returns no data for sonic-portchannel, so CONFIG_DB cannot be
+	 * enumerated). Stale members are deleted first, then stale groups,
+	 * then desired groups + members are batch-set in one gNMI Set. */
+	plat_lag_applied_load(applied, &applied_cnt);
+
+	if (!(c = gnma_change_create())) {
+		UC_LOG_ERR("gnma_change_create failed");
+		return -1;
+	}
+
+	/* 1) remove stale members (keys "name|port") */
+	for (i = 0; i < applied_cnt; ++i) {
+		char *sep = strchr(applied[i], '|');
+
+		if (!sep)
+			continue; /* plain group key, handled below */
+		found = false;
+		*sep = 0;
+		for (j = 0; j < cfg->lag_cfg.groups_num && !found; ++j) {
+			const struct plat_lag_group *g =
+				&cfg->lag_cfg.groups[j];
+
+			if (strcmp(g->name, applied[i]))
+				continue;
+			for (k = 0; k < g->members_num; ++k) {
+				if (!strcmp(g->members[k].port, sep + 1)) {
+					found = true;
+					break;
+				}
+			}
+		}
+		if (!found) {
+			UC_LOG_DBG("removing stale lag member %s|%s",
+				   applied[i], sep + 1);
+			if (gnma_portchannel_member_remove(c, applied[i],
+							    sep + 1)) {
+				UC_LOG_ERR("gnma_portchannel_member_remove "
+					   "failed for %s|%s",
+					   applied[i], sep + 1);
+				*sep = '|';
+				ret = -1;
+				goto out;
+			}
+		}
+		*sep = '|';
+	}
+
+	/* 2) remove stale groups (keys without '|') */
+	for (i = 0; i < applied_cnt; ++i) {
+		if (strchr(applied[i], '|'))
+			continue;
+		found = false;
+		for (j = 0; j < cfg->lag_cfg.groups_num; ++j) {
+			if (!strcmp(cfg->lag_cfg.groups[j].name, applied[i])) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			UC_LOG_DBG("removing stale lag group %s", applied[i]);
+			if (gnma_portchannel_remove(c, applied[i])) {
+				UC_LOG_ERR("gnma_portchannel_remove failed "
+					   "for %s", applied[i]);
+				ret = -1;
+				goto out;
+			}
+		}
+	}
+
+	/* 3) set desired groups + members */
+	for (i = 0; i < cfg->lag_cfg.groups_num; ++i) {
+		const struct plat_lag_group *g = &cfg->lag_cfg.groups[i];
+
+		memset(&pc, 0, sizeof(pc));
+		snprintf(pc.name, sizeof(pc.name), "%s", g->name);
+		pc.min_links = g->min_links;
+		pc.min_links_set = g->min_links_set;
+		pc.fast_rate = g->fast_rate;
+		pc.fallback = g->fallback;
+
+		if (gnma_portchannel_set(c, &pc)) {
+			UC_LOG_ERR("gnma_portchannel_set failed for '%s'",
+				   g->name);
+			ret = -1;
+			goto out;
+		}
+
+		for (j = 0; j < g->members_num; ++j) {
+			if (gnma_portchannel_member_set(c, g->name,
+							g->members[j].port)) {
+				UC_LOG_ERR("gnma_portchannel_member_set failed "
+					   "for '%s|%s'", g->name,
+					   g->members[j].port);
+				ret = -1;
+				goto out;
+			}
+		}
+	}
+
+	if ((ret = gnma_change_exec(c))) {
+		UC_LOG_ERR("gnma_change_exec failed");
+	} else {
+		plat_lag_applied_save(cfg);
+	}
+
+out:
+	gnma_change_destory(c);
+	return ret ? -1 : 0;
+}
+
 int plat_config_apply(struct plat_cfg *cfg, uint32_t id)
 {
 	int ret;
@@ -5344,6 +5514,10 @@ int plat_config_apply(struct plat_cfg *cfg, uint32_t id)
 		return -1;
 
 	ret = config_storm_control_apply(cfg);
+	if (ret)
+		return -1;
+
+	ret = config_lag_apply(cfg);
 	if (ret)
 		return -1;
 
@@ -5401,6 +5575,7 @@ void plat_config_destroy(struct plat_cfg *cfg)
 	}
 	free(cfg->port_isolation_cfg.sessions);
 	free(cfg->port_mirror_cfg.sessions);
+	free(cfg->lag_cfg.groups);
 
 	UCENTRAL_LIST_DESTROY_SAFE(&cfg->radius_hosts_list,
 			hosts_node);

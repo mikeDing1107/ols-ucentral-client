@@ -2243,6 +2243,173 @@ err:
 	return -1;
 }
 
+static int cfg_switch_lag_name_check(const char *str)
+{
+	/* Must match sonic-portchannel.yang pattern: PortChannel[0-9]{1,4} */
+	size_t i, n;
+
+	if (!str || strncmp(str, "PortChannel", 11))
+		return -1;
+	n = strlen(str) - 11;
+	if (n < 1 || n > 4)
+		return -1;
+	for (i = 11; str[i]; ++i)
+		if (str[i] < '0' || str[i] > '9')
+			return -1;
+	return 0;
+}
+
+static int cfg_switch_lag_parse(cJSON *sw, struct plat_cfg *cfg)
+{
+	cJSON *arr, *iter, *obj, *marr, *miter, *mobj;
+	struct plat_lag_group *group_arr;
+	size_t groups_num = 0, i = 0, j;
+	uint16_t fp_id;
+	const char *str;
+
+	arr = cJSON_GetObjectItemCaseSensitive(sw, "lag");
+	if (!arr)
+		return 0;
+	if (!cJSON_IsArray(arr)) {
+		UC_LOG_ERR("switch:lag: Array expected\n");
+		return -1;
+	}
+
+	cJSON_ArrayForEach(iter, arr) {
+		if (!cJSON_IsObject(iter)) {
+			UC_LOG_ERR("switch:lag:<element>: Object expected\n");
+			return -1;
+		}
+		groups_num++;
+	}
+
+	if (groups_num > PLAT_MAX_LAG_GROUPS) {
+		UC_LOG_ERR("switch:lag: too many groups (%zu), max is %d\n",
+			   groups_num, PLAT_MAX_LAG_GROUPS);
+		return -1;
+	}
+
+	if (!groups_num)
+		return 0;
+
+	group_arr = calloc(groups_num, sizeof(struct plat_lag_group));
+	if (!group_arr) {
+		UC_LOG_ERR("Failed to alloc memory for lag-cfg\n");
+		return -1;
+	}
+	cfg->lag_cfg.groups = group_arr;
+
+	cJSON_ArrayForEach(iter, arr) {
+		struct plat_lag_group *g = &group_arr[i];
+
+		/* name (mandatory, PortChannel<N>) */
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "name");
+		str = cJSON_GetStringValue(obj);
+		if (!str || cfg_switch_lag_name_check(str) ||
+		    strlen(str) >= PLAT_LAG_NAME_MAX_LEN) {
+			UC_LOG_ERR("switch:lag:name: invalid '%s'\n",
+				   str ? str : "(null)");
+			goto err;
+		}
+		snprintf(g->name, sizeof(g->name), "%s", str);
+
+		/* type (optional, default "lacp"; only "lacp" supported for now) */
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "type");
+		str = obj ? cJSON_GetStringValue(obj) : NULL;
+		if (str && strcmp(str, "lacp") != 0) {
+			UC_LOG_ERR("switch:lag:type: unsupported '%s' "
+				   "(only \"lacp\" is supported)\n", str);
+			goto err;
+		}
+		snprintf(g->type, sizeof(g->type), "%s",
+			 (str && *str) ? str : "lacp");
+
+		/* members (mandatory array, 1..PLAT_MAX_LAG_MEMBERS) */
+		marr = cJSON_GetObjectItemCaseSensitive(iter, "members");
+		if (!marr || !cJSON_IsArray(marr)) {
+			UC_LOG_ERR("switch:lag:members: Array expected\n");
+			goto err;
+		}
+		g->members_num = 0;
+		cJSON_ArrayForEach(miter, marr) {
+			if (g->members_num >= PLAT_MAX_LAG_MEMBERS) {
+				UC_LOG_ERR("switch:lag:members: too many members "
+					   "(max %d)\n", PLAT_MAX_LAG_MEMBERS);
+				goto err;
+			}
+			mobj = miter;
+			str = cJSON_GetStringValue(mobj);
+			if (!str || !str[0] ||
+			    proto_port_name_to_num(str, &fp_id) ||
+			    fp_id == PORT_ID_SELECT_ALL_PORTS ||
+			    strlen(str) >= PORT_MAX_NAME_LEN) {
+				UC_LOG_ERR("switch:lag:members: invalid '%s'\n",
+					   str ? str : "(null)");
+				goto err;
+			}
+			snprintf(g->members[g->members_num].port,
+				 sizeof(g->members[g->members_num].port),
+				 "%s", str);
+			g->members_num++;
+		}
+		if (!g->members_num) {
+			UC_LOG_ERR("switch:lag:members: empty for '%s'\n",
+				   g->name);
+			goto err;
+		}
+
+		/* optional: min_links (1..1024) */
+		g->min_links_set = false;
+		g->min_links = 0;
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "min_links");
+		if (obj) {
+			double ml;
+
+			if (!cJSON_IsNumber(obj)) {
+				UC_LOG_ERR("switch:lag:min_links: invalid\n");
+				goto err;
+			}
+			ml = cJSON_GetNumberValue(obj);
+			if (ml < 1 || ml > 1024) {
+				UC_LOG_ERR("switch:lag:min_links: out of range "
+					   "(1..1024)\n");
+				goto err;
+			}
+			g->min_links = (uint16_t)ml;
+			g->min_links_set = true;
+		}
+
+		/* optional: fast_rate (bool, default false) */
+		g->fast_rate = false;
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "fast_rate");
+		if (obj)
+			g->fast_rate = cJSON_IsTrue(obj);
+
+		/* optional: fallback (bool, default false) */
+		g->fallback = false;
+		obj = cJSON_GetObjectItemCaseSensitive(iter, "fallback");
+		if (obj)
+			g->fallback = cJSON_IsTrue(obj);
+
+		/* duplicate name would overwrite the same CONFIG_DB key */
+		for (j = 0; j < i; ++j) {
+			if (!strcmp(group_arr[j].name, g->name)) {
+				UC_LOG_ERR("switch:lag: duplicate name '%s' "
+					   "detected\n", g->name);
+				goto err;
+			}
+		}
+		i++;
+	}
+
+	cfg->lag_cfg.groups_num = groups_num;
+	return 0;
+err:
+	free(cfg->lag_cfg.groups);
+	cfg->lag_cfg.groups = NULL;
+	return -1;
+}
+
 static int cfg_switch_parse(cJSON *root, struct plat_cfg *cfg)
 {
 	cJSON *sw, *obj, *iter, *arr, *port_isolation;
@@ -2355,6 +2522,11 @@ static int cfg_switch_parse(cJSON *root, struct plat_cfg *cfg)
 
 	if (cfg_switch_storm_control_parse(sw, cfg)) {
 		UC_LOG_ERR("storm-control config parse failed\n");
+		return -1;
+	}
+
+	if (cfg_switch_lag_parse(sw, cfg)) {
+		UC_LOG_ERR("lag config parse failed\n");
 		return -1;
 	}
 

@@ -509,6 +509,33 @@ struct plat_storm_control_cfg {
 	size_t entries_num;
 };
 
+
+/* Link aggregation group (LACP) */
+#define PLAT_MAX_LAG_GROUPS (32)
+#define PLAT_MAX_LAG_MEMBERS (8)
+#define PLAT_LAG_NAME_MAX_LEN (32)
+#define PLAT_LAG_TYPE_MAX_LEN (16)
+
+struct plat_lag_member {
+	char port[PORT_MAX_NAME_LEN];
+};
+
+struct plat_lag_group {
+	char name[PLAT_LAG_NAME_MAX_LEN];
+	char type[PLAT_LAG_TYPE_MAX_LEN]; /* "lacp" (default) | "static" | "mc-lag" */
+	struct plat_lag_member members[PLAT_MAX_LAG_MEMBERS];
+	size_t members_num;
+	uint16_t min_links;   /* 0 = unset */
+	bool fast_rate;
+	bool fallback;
+	bool min_links_set;
+};
+
+struct plat_lag_cfg {
+	struct plat_lag_group *groups;
+	size_t groups_num;
+};
+
 struct plat_cfg {
 	struct plat_unit unit;
 	/* Alloc all ports, but access them only if bit is set. */
@@ -540,6 +567,7 @@ struct plat_cfg {
 	struct plat_port_isolation_cfg port_isolation_cfg;
 	struct plat_port_mirror_cfg port_mirror_cfg;
 	struct plat_storm_control_cfg storm_control_cfg;
+	struct plat_lag_cfg lag_cfg;
 };
 
 struct plat_learned_mac_addr {
